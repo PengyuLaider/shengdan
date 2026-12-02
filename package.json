@@ -1,0 +1,48 @@
+{
+  "name": "shengdan-mcp",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Turn Chinese voice notes and notifications into concise Microsoft To Do checklists.",
+  "type": "module",
+  "bin": {
+    "shengdan": "bin/shengdan.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node bin/shengdan.js serve",
+    "mcp": "node bin/shengdan.js mcp",
+    "test": "node --test",
+    "check": "prettier --check bin src/**/*.js docs/*.js docs/*.css docs/*.html test && node --check bin/shengdan.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PengyuLaider/shengdan.git"
+  },
+  "homepage": "https://pengyulaider.github.io/shengdan/",
+  "keywords": [
+    "mcp",
+    "microsoft-to-do",
+    "speech",
+    "notifications",
+    "chinese"
+  ],
+  "dependencies": {
+    "@azure/msal-node": "^7.2.4",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "linkedom": "^0.18.12",
+    "prettier": "3.10.1"
+  }
+}

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#153e35" />
+    <meta name="shengdan-mode" content="static" />
+    <meta
+      name="description"
+      content="声单把中文通知和口述想法整理成可编辑的清单，支持 Microsoft To Do 和 MCP。"
+    />
+    <title>声单 Shengdan · 待办工作台</title>
+    <meta property="og:title" content="声单 Shengdan · 待办工作台" />
+    <meta
+      property="og:description"
+      content="把中文通知和口述变成可编辑的待办清单。"
+    />
+    <meta
+      property="og:image"
+      content="https://pengyulaider.github.io/shengdan/banner.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="./favicon.ico" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#source">跳到录入框</a>
+    <header class="top">
+      <div class="nav">
+        <a class="brand" href="./" aria-label="声单首页"
+          ><img src="./icon-192.png" alt="" width="39" height="39" /><b>声单</b
+          ><span>Shengdan</span></a
+        >
+        <nav aria-label="项目">
+          <a href="https://github.com/PengyuLaider/shengdan#start">使用说明</a
+          ><a href="https://github.com/PengyuLaider/shengdan" lang="en"
+            >GitHub ↗</a
+          >
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section class="intro">
+        <div>
+          <h1>把想法变成<span>待办。</span></h1>
+          <p>说一段话，或贴一条通知。把行动、材料和时间整理到一张清单上。</p>
+        </div>
+        <div class="signal" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+          ><i></i>
+        </div>
+      </section>
+      <div class="desk">
+        <section class="capture" aria-labelledby="input-title">
+          <div class="section-head">
+            <h2 id="input-title">录入</h2>
+            <span class="engine" id="engine">本地提取</span>
+          </div>
+          <div class="modes" role="group" aria-label="原文类型">
+            <button id="notification" aria-pressed="true">通知</button
+            ><button id="voice" aria-pressed="false">语音想法</button>
+          </div>
+          <label class="sr" for="source">通知原文或语音想法</label>
+          <textarea
+            id="source"
+            rows="6"
+            maxlength="12000"
+            placeholder="把原文放在这里，也可以点下方的语音输入。"
+          ></textarea>
+          <div class="input-tools">
+            <button id="mic" type="button" class="mic">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="2.5" width="6" height="12" rx="3" />
+                <path
+                  d="M5.5 10.5v1a6.5 6.5 0 0 0 13 0v-1M12 18v3.5m-3 0h6"
+                /></svg
+              ><span>语音输入</span>
+            </button>
+            <button id="audio-open" hidden>导入录音</button
+            ><input
+              type="file"
+              accept="audio/*,.wav,.m4a,.flac"
+              id="audio"
+              hidden
+            />
+            <span id="count">0 / 12000</span>
+          </div>
+          <p id="speech-status" class="speech-status" role="status"></p>
+          <details class="time-options">
+            <summary>原文时间与时区</summary>
+            <div class="fields">
+              <label
+                >原始时间（含偏移量）<input
+                  id="stamp"
+                  type="text"
+                  placeholder="留空使用录入时刻"
+              /></label>
+              <label
+                >时区<input id="zone" type="text" spellcheck="false"
+              /></label>
+              <label class="inline"
+                ><input
+                  id="unknown"
+                  type="checkbox"
+                />旧通知的原始日期未知</label
+              >
+            </div>
+          </details>
+          <div class="run-row">
+            <button id="extract" class="primary">
+              整理待办
+              <svg class="arrow" aria-hidden="true" viewBox="0 0 16 16">
+                <path d="M3 13 13 3M5 3h8v8" />
+              </svg></button
+            ><button id="clear" class="subtle">清空</button>
+          </div>
+        </section>
+        <section class="receipt" aria-labelledby="result-title">
+          <div class="receipt-head">
+            <div class="paper-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20"><path d="m4 10 4 4 8-9" /></svg>
+            </div>
+            <h2 id="result-title">待办清单</h2>
+            <output id="total">0 项</output>
+          </div>
+          <div id="warnings" role="status"></div>
+          <div id="tasks"></div>
+          <div id="empty" class="empty" hidden>
+            <strong>暂时没有待办</strong>
+            <p id="empty-text">输入一段原文后，在这里查看结果。</p>
+          </div>
+          <div class="paper-footer">
+            <span id="selection">已选 0 项</span>
+            <div>
+              <button id="copy">复制清单</button
+              ><button id="download" aria-label="下载 Markdown 清单">
+                下载 .md
+              </button>
+            </div>
+          </div>
+          <div class="connection">
+            <div id="local-actions" hidden>
+              <label for="list">写入位置</label
+              ><select id="list">
+                <option value="">默认“任务”清单</option></select
+              ><button id="save">写入 To Do</button>
+            </div>
+            <a
+              id="connect"
+              href="https://github.com/PengyuLaider/shengdan#connect"
+              >连接 Microsoft To Do
+              <svg class="arrow" aria-hidden="true" viewBox="0 0 16 16">
+                <path d="M3 13 13 3M5 3h8v8" /></svg
+            ></a>
+          </div>
+        </section>
+      </div>
+      <div class="examples">
+        <span>试一条样例</span
+        ><button data-example="notification">课程通知</button
+        ><button data-example="voice">灵感口述</button
+        ><button data-example="receipt">收件回执</button>
+      </div>
+      <details id="inbox" class="incoming" hidden>
+        <summary>自动收到的通知</summary>
+        <button id="refresh">刷新收件箱</button>
+        <div id="incoming-items"></div>
+      </details>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <footer>
+        <span>声单 · Shengdan</span
+        ><span id="storage-note">草稿保存在此浏览器，可随时清空。</span>
+      </footer>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
