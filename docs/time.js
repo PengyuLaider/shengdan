@@ -1,3 +1,4 @@
+import { maskLiterals } from "./clauses.js";
 const digits = "零一二三四五六七八九";
 const numberToken = "[零〇一二两三四五六七八九十\\d]{1,3}";
 const weekdays = "日一二三四五六";
@@ -112,18 +113,24 @@ function resolveWeekday(day, target, prefix) {
   return shift(day, (target - weekday + 7) % 7);
 }
 
-export function readTime(input, ctx, inheritedDay = "") {
+export function readTime(input, ctx, inheritedDay = "", inheritedPeriod = "") {
   let text = input;
+  let masked = maskLiterals(text);
   let day = "";
   let clock = "";
+  let period = "";
+  let hasDay = false;
   let repeat = "";
   let issue = "";
   const remembered = [];
   function take(pattern) {
-    const match = pattern.exec(text);
+    const match = pattern.exec(masked);
     if (match) {
-      remembered.push(match[0]);
-      text = text.replace(match[0], " ");
+      const start = match.index,
+        end = start + match[0].length;
+      remembered.push(text.slice(start, end));
+      text = text.slice(0, start) + " " + text.slice(end);
+      masked = masked.slice(0, start) + " " + masked.slice(end);
     }
     return match;
   }
@@ -131,6 +138,7 @@ export function readTime(input, ctx, inheritedDay = "") {
     /每(?:个)?工作日|每(?:一)?天|每日|每(?:周|星期)[一二三四五六日天]/,
   );
   if (match) {
+    hasDay = true;
     if (match[0].includes("工作日")) {
       repeat = "weekdays";
       if (ctx.day) {
@@ -158,6 +166,7 @@ export function readTime(input, ctx, inheritedDay = "") {
       ),
     );
   if (match) {
+    hasDay = true;
     const year = match[1] || ctx.day.slice(0, 4);
     if (year) {
       day = year + "-" + pad(number(match[2])) + "-" + pad(number(match[3]));
@@ -168,6 +177,11 @@ export function readTime(input, ctx, inheritedDay = "") {
     }
   } else {
     match = take(/大后天|后天|明天|明日|明早|明晚|今天|今日|今早|今晚/);
+    if (match) {
+      hasDay = true;
+      if (/明晚|今晚/.test(match[0])) period = "晚上";
+      if (/今早|明早/.test(match[0])) period = "早上";
+    }
     if (match && ctx.day) {
       const label = match[0];
       day = shift(
@@ -182,6 +196,7 @@ export function readTime(input, ctx, inheritedDay = "") {
       );
     } else if (!match) {
       match = take(/(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天])/);
+      if (match) hasDay = true;
       if (match && ctx.day)
         day = resolveWeekday(
           ctx.day,
@@ -194,22 +209,19 @@ export function readTime(input, ctx, inheritedDay = "") {
     new RegExp(
       "(凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|晚间)?\\s*(" +
         numberToken +
-        ")(?:[:：](\\d{2})|[点时](?:钟)?(?:(半|一刻|三刻)|(" +
+        ")(?:[:：](\\d{2})|[点时](?!建议|想法|要求|意见|问题|说明|注意事项)(?:钟)?(?:(半|一刻|三刻)|(" +
         numberToken +
         ")分?)?)(?:\\s*([ap])\\.?m\\.?(?![a-z]))?",
       "i",
     ),
   );
   if (clockMatch) {
-    const period =
+    period =
       (clockMatch[6] &&
         (clockMatch[6].toLowerCase() === "p" ? "下午" : "上午")) ||
       clockMatch[1] ||
-      (/明晚|今晚/.test(input)
-        ? "晚上"
-        : /今早|明早/.test(input)
-          ? "早上"
-          : "");
+      period ||
+      (hasDay ? "" : inheritedPeriod);
     let h = number(clockMatch[2]);
     const min = clockMatch[3]
       ? +clockMatch[3]
@@ -225,9 +237,12 @@ export function readTime(input, ctx, inheritedDay = "") {
       issue = "请核对上午或下午";
     if (h >= 24 || min >= 60) issue = "时间需要核对";
     if (!issue) clock = pad(h) + ":" + pad(min);
+  } else {
+    const part = take(/凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|晚间/);
+    if (part) period = part[0];
   }
   if (!day && clock && !issue) day = inheritedDay || ctx.day;
-  if (remembered.length && !day && !issue) issue = "缺少原消息的日期";
+  if ((hasDay || clock) && !day && !issue) issue = "缺少原消息的日期";
   if (day && clock && repeat && day === ctx.day && clock < ctx.clock) {
     if (repeat === "weekly") day = shift(day, 7);
     else {
@@ -245,5 +260,8 @@ export function readTime(input, ctx, inheritedDay = "") {
     issue,
     phrase: remembered.map((x) => x.trim()).join(""),
     hasClock: Boolean(clock),
+    hasDay,
+    day,
+    period,
   };
 }

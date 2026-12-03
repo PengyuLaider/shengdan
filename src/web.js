@@ -17,6 +17,7 @@ const assets = new Map(
     "vendor/msal-browser.min.js": "text/javascript",
     "vendor/msal-redirect-bridge.min.js": "text/javascript",
     "core.js": "text/javascript",
+    "clauses.js": "text/javascript",
     "time.js": "text/javascript",
     "style.css": "text/css",
     "sw.js": "text/javascript",
@@ -112,7 +113,12 @@ export function createWebServer(service, { inboxToken, autoSave = true } = {}) {
           if (path === "/api/sync")
             return send(res, await service.sync(await json(req), autoSave));
           if (path === "/api/connect") {
-            const { clientId } = await json(req);
+            const { clientId, resume } = await json(req);
+            if (resume === true)
+              return send(
+                res,
+                (await service.identity.pendingLogin()) || { finished: true },
+              );
             return send(res, await service.identity.beginLogin(clientId));
           }
           if (path === "/api/retry")

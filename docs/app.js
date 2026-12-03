@@ -28,13 +28,16 @@ export function mount(doc, win, options = {}) {
   let account = null,
     autoSave = true,
     configured = false,
+    powerShell = false,
+    windowsLogin = false,
     sampleOnly = false,
     intended = false,
     intendedFor = null,
     fixedPayload = null;
   const sending = new Map();
   let baseText = "",
-    localAudio = false;
+    localAudio = false,
+    lastLoginError = "";
   const chosen = () => tasks.filter((_, i) => selected[i]);
   const note = (msg = "", error = false) => {
     el("status").textContent = msg;
@@ -56,6 +59,23 @@ export function mount(doc, win, options = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
+  const readConnection = () =>
+    api("status", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  function applyConnection(s) {
+    session = s.session;
+    connected = s.connected;
+    configured = s.configured;
+    powerShell = s.powerShell === true;
+    windowsLogin = s.windowsLogin === true;
+    account = s.account;
+    autoSave = s.autoSave !== false;
+  }
+  function loginError(message) {
+    lastLoginError = message;
+    el("sync-state").textContent = message;
+    el("device-code").hidden = true;
+    note(message, true);
+  }
   function remember() {
     try {
       win.localStorage.setItem(
@@ -605,6 +625,10 @@ export function mount(doc, win, options = {}) {
       } catch {}
   });
   async function connection() {
+    if (connected && lastLoginError) {
+      if (el("status").textContent === lastLoginError) note();
+      lastLoginError = "";
+    }
     el("local-actions").hidden = !connected;
     el("connect").textContent = connected ? "重新授权" : "连接 Microsoft To Do";
     el("disconnect").hidden = !connected || local;
@@ -616,7 +640,11 @@ export function mount(doc, win, options = {}) {
       ? autoSave
         ? "Microsoft To Do 已连接 · 录入后自动同步"
         : "Microsoft To Do 已连接 · 本次只预览"
-      : "连接后，录音和通知将自动写入 Microsoft To Do。";
+      : windowsLogin
+        ? "用 Windows 账户选择器连接你的个人 Microsoft To Do。"
+        : powerShell
+          ? "用个人微软账户授权 Microsoft Graph Command Line Tools，即可自动同步待办。"
+          : "连接后，录音和通知将自动写入 Microsoft To Do。";
     el("submit-label").textContent =
       connected && autoSave ? "录入并同步" : "整理待办";
     controls();
@@ -653,39 +681,50 @@ export function mount(doc, win, options = {}) {
       if (intended) note(error.message, true);
     }
   }
-  el("connect").addEventListener("click", () => {
+  el("connect").addEventListener("click", (event) => {
+    if (powerShell) return signIn(event);
     el("sign-in").hidden = !el("sign-in").hidden;
     if (!el("sign-in").hidden && !configured) el("client-id").focus();
   });
-  el("sign-in").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const button = el("sign-in").querySelector("button");
+  el("sign-in").addEventListener("submit", signIn);
+  async function signIn(event, resume = false) {
+    event?.preventDefault();
+    const button = powerShell
+      ? el("connect")
+      : el("sign-in").querySelector("button");
     if (button.disabled) return;
+    const wasConnected = connected;
     button.disabled = true;
-    const id = el("client-id").value.trim() || undefined;
+    const id = powerShell
+      ? undefined
+      : el("client-id").value.trim() || undefined;
+    const box = el("device-code");
+    box.hidden = true;
     try {
       remember();
       if (!local) {
         await cloud.connect(id);
         return;
       }
-      const info = await post("connect", { clientId: id });
-      const box = el("device-code"),
-        link = doc.createElement("a");
-      link.href = info.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = info.url;
-      box.replaceChildren("在微软验证页输入代码 " + info.code + "　", link);
-      box.hidden = false;
-      while (Date.now() < info.expiresAt) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        const s = await api("status");
-        if (s.loginError) throw new Error(s.loginError);
-        if (s.connected && !s.loginPending) {
-          account = s.account;
-          connected = true;
-          configured = true;
+      el("sync-state").textContent = "正在连接微软…";
+      const info = await post(
+        "connect",
+        resume ? { resume: true } : { clientId: id },
+      );
+      const expiresAt = info.expiresAt ?? Date.now() + 10000;
+      if (info.url && info.code) {
+        const link = doc.createElement("a");
+        link.href = info.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = info.url;
+        box.replaceChildren("在微软验证页输入代码 " + info.code + "　", link);
+        box.hidden = false;
+      }
+      do {
+        const s = await readConnection();
+        if (s.connected && !s.loginPending && !(wasConnected && s.loginError)) {
+          applyConnection(s);
           box.hidden = true;
           el("sign-in").hidden = true;
           await connection();
@@ -693,14 +732,37 @@ export function mount(doc, win, options = {}) {
           await retryQueued();
           return;
         }
-      }
-      throw new Error("验证码已过期，请重新授权。");
+        if (s.loginError) throw new Error(s.loginError);
+        if (!s.loginPending)
+          throw new Error("本次登录已结束，可点「连接 Microsoft To Do」重试。");
+        if (s.loginPhase === "verifying") {
+          el("sync-state").textContent =
+            "微软登录已完成，正在读取你的默认待办清单…";
+          box.hidden = true;
+        } else {
+          const seconds = Math.max(
+            0,
+            Math.ceil((expiresAt - Date.now()) / 1000),
+          );
+          el("sync-state").textContent =
+            info.method === "windows"
+              ? "正在使用 Windows 账户登录。如果出现微软窗口，请选择你的个人账户。"
+              : "等待微软确认，设备码剩余 " + seconds + " 秒。";
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      } while (Date.now() < expiresAt + 60000);
+      throw new Error("本次登录等待已超时，请重新连接。");
     } catch (error) {
-      note(error.message, true);
+      loginError(
+        error.name === "TimeoutError"
+          ? "本机工作台暂时没有响应，请刷新后查看连接状态。"
+          : error.message,
+      );
     } finally {
+      box.hidden = true;
       button.disabled = false;
     }
-  });
+  }
   el("disconnect").addEventListener("click", async () => {
     try {
       await cloud.disconnect();
@@ -714,14 +776,12 @@ export function mount(doc, win, options = {}) {
   });
   async function start() {
     el("zone").value = activeZone;
+    let initial;
     if (local) {
       try {
-        const s = await api("status");
-        session = s.session;
-        connected = s.connected;
-        configured = s.configured;
-        account = s.account;
-        autoSave = s.autoSave !== false;
+        const s = await readConnection();
+        initial = s;
+        applyConnection(s);
         localAudio = s.audio;
         el("inbox").hidden = false;
         el("audio-open").hidden = !s.audio;
@@ -738,6 +798,30 @@ export function mount(doc, win, options = {}) {
       }
     }
     await connection();
+    if (local) {
+      if (initial?.loginPending) void signIn(undefined, true);
+      else if (!connected && initial?.loginError)
+        loginError(initial.loginError);
+      const refresh = async () => {
+        try {
+          const s = await readConnection();
+          const changed =
+            s.connected !== connected ||
+            s.account !== account ||
+            Boolean(s.windowsLogin) !== windowsLogin;
+          applyConnection(s);
+          if (changed) await connection();
+          if (!s.loginPending) {
+            el("device-code").hidden = true;
+            if (!s.connected && s.loginError) loginError(s.loginError);
+          }
+        } catch {}
+      };
+      win.addEventListener?.("focus", refresh);
+      doc.addEventListener("visibilitychange", () => {
+        if (!doc.hidden) void refresh();
+      });
+    }
     if (win.addEventListener) win.addEventListener("online", retryQueued);
     if (win.setInterval && !local) {
       const timerId = win.setInterval(retryQueued, 30000);

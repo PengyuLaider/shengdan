@@ -1,9 +1,14 @@
 import { PublicClientApplication } from "@azure/msal-node";
 import { hash, problem } from "./store.js";
 import { defaultClientId, validClientId } from "../docs/registration.js";
+import { PowerShellGraph, runGraphPowerShell } from "./graph-powershell.js";
 
 const scopes = ["https://graph.microsoft.com/Tasks.ReadWrite"];
-export function auth(store, env = process.env) {
+export function auth(
+  store,
+  env = process.env,
+  runPowerShell = runGraphPowerShell,
+) {
   const appId = () =>
     env.SHENGDAN_CLIENT_ID || store.get("app:clientId") || defaultClientId;
   const tenant = env.SHENGDAN_TENANT || "common";
@@ -37,6 +42,19 @@ export function auth(store, env = process.env) {
   }
   let challenge = null;
   let loginError = "";
+  let loginPhase = "";
+  const bindingKey = "app:graphPowerShell";
+  function powerShell() {
+    if (env.SHENGDAN_ACCESS_TOKEN || env.SHENGDAN_CLIENT_ID) return null;
+    const setting = store.get(bindingKey);
+    return setting ? JSON.parse(setting) : null;
+  }
+  async function verifyPowerShell(binding) {
+    if (binding.owner) {
+      const graph = new PowerShellGraph(binding, undefined, runPowerShell);
+      await graph.target();
+    }
+  }
   function owner() {
     if (env.SHENGDAN_ACCESS_TOKEN) {
       let identity;
@@ -53,23 +71,79 @@ export function auth(store, env = process.env) {
         JSON.stringify(identity || ["token", env.SHENGDAN_ACCESS_TOKEN]),
       );
     }
+    const binding = powerShell();
+    if (binding) return binding.owner;
     const account = appId() && store.get(key() + ":account");
     return account ? hash(JSON.stringify([key(), account])) : null;
   }
   const identity = {
     ready: () => Boolean(owner()),
     owner,
-    configured: () => Boolean(appId()),
+    powerShell,
+    configured: () => Boolean(powerShell() || appId()),
     loginError: () => loginError,
     loginPending: () => Boolean(challenge),
+    loginPhase: () => loginPhase,
+    pendingLogin: () => challenge,
     configure(id) {
       if (!validClientId(id))
         throw problem("请输入有效的应用程序（客户端）ID。");
       if (env.SHENGDAN_CLIENT_ID && id !== env.SHENGDAN_CLIENT_ID)
         throw problem("本地服务已指定另一个应用 ID。");
       store.set("app:clientId", id);
+      store.set(bindingKey, null);
     },
-    async login(notify) {
+    async usePowerShell(
+      executable = "pwsh",
+      method = powerShell()?.method || "device",
+    ) {
+      if (env.SHENGDAN_ACCESS_TOKEN || env.SHENGDAN_CLIENT_ID)
+        throw problem("当前进程已通过环境变量指定微软登录方式。");
+      const prior = store.get(bindingKey);
+      if (!["windows", "device"].includes(method))
+        throw problem("未知的微软登录方式。");
+      const binding = {
+        ...(await runPowerShell(executable, { operation: "inspect", method })),
+        method,
+      };
+      const previousOwner = prior && JSON.parse(prior).owner;
+      if (previousOwner && previousOwner !== binding.owner)
+        throw problem(
+          "请先在声单中登出原账户，再切换 Graph PowerShell 账户。",
+          409,
+        );
+      await verifyPowerShell(binding);
+      if (store.get(bindingKey) !== prior)
+        throw problem("登录配置已更改，请重试。", 409);
+      store.set(bindingKey, JSON.stringify(binding));
+      return Boolean(binding.owner);
+    },
+    async login(notify, verifying = () => {}) {
+      const binding = powerShell();
+      if (binding) {
+        const snapshot = store.get(bindingKey);
+        const method = binding.method || "device";
+        if (method === "windows")
+          notify?.("请在微软的 Windows 账户选择器中确认。", {
+            method,
+            expiresAt: Date.now() + 120000,
+          });
+        const next = {
+          ...(await runPowerShell(
+            binding.executable,
+            { operation: "connect", owner: binding.owner, method },
+            notify,
+          )),
+          method,
+        };
+        if (!next.owner) throw problem("微软登录未完成。", 401);
+        verifying();
+        await verifyPowerShell(next);
+        if (store.get(bindingKey) !== snapshot)
+          throw problem("登录配置已更改，请重试。", 409);
+        store.set(bindingKey, JSON.stringify(next));
+        return;
+      }
       const cacheKey = key();
       const app = client(cacheKey);
       const result = await app.acquireTokenByDeviceCode({
@@ -89,20 +163,36 @@ export function auth(store, env = process.env) {
       if (challenge) return challenge;
       if (id) identity.configure(id);
       loginError = "";
+      loginPhase = "starting";
       challenge = new Promise((resolve, reject) => {
         identity
-          .login((_message, info) => resolve(info))
+          .login(
+            (_message, info) => {
+              loginPhase = "awaiting_user";
+              resolve(info);
+            },
+            () => {
+              loginPhase = "verifying";
+            },
+          )
+          .then(() => resolve({ connected: true }))
           .catch((error) => {
             loginError = error.message;
             reject(error);
           })
           .finally(() => {
             challenge = null;
+            loginPhase = "";
           });
       });
       return challenge;
     },
     logout() {
+      const binding = powerShell();
+      if (binding) {
+        store.set(bindingKey, JSON.stringify({ ...binding, owner: null }));
+        return;
+      }
       const cacheKey = key();
       store.set(cacheKey, null);
       store.set(cacheKey + ":account", null);

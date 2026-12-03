@@ -30,7 +30,7 @@ npm ci
 npm start
 ```
 
-也可以下载 Release 中的 `shengdan-mcp-1.1.0.tgz` 后执行 `npm install -g ./shengdan-mcp-1.1.0.tgz`，之后用 `shengdan serve` 启动。以下命令按已安装发行包书写。使用源码时，把 `shengdan` 换成 `node bin/shengdan.js` 即可。
+也可以下载 Release 中的 `shengdan-mcp-1.2.0.tgz` 后执行 `npm install -g ./shengdan-mcp-1.2.0.tgz`，之后用 `shengdan serve` 启动。以下命令按已安装发行包书写。使用源码时，把 `shengdan` 换成 `node bin/shengdan.js` 即可。
 
 ### 语音入口
 
@@ -48,11 +48,23 @@ shengdan audio idea.wav --zone Asia/Shanghai --json
 
 ### 提取方式
 
+群通知会按收件人要做的事整理。比如「请参会同学下午两点前到场，按时签到签退，志愿者负责清点人数」，参会者会得到到场、签到、签退三项，只有到场带截止时间。通知补充的座区会合并到就坐事项。口述「明天上午九点去银行下午三点取快递」会拆成同一天的两件事。「买牛奶和鸡蛋」保留为一次采购。
+
 默认规则覆盖常见中文日期、星期、钟点、提前提醒、简单重复、附件和回执。口语复杂时，可在本机运行 Ollama，将 `SHENGDAN_OLLAMA_MODEL` 指向已经安装的模型后启动声单。默认服务地址为 `http://127.0.0.1:11434`，可通过 `SHENGDAN_OLLAMA_URL` 更改。模型返回的结构会校验，异常时草稿会显示提示并采用本地提取。也可直接使用 MCP 宿主的模型校对草稿。[Ollama 结构化输出](https://docs.ollama.com/capabilities/structured-outputs)
 
 <a id="connect"></a>
 
 ## 连接 Microsoft To Do
+
+**个人微软账户在本机使用**　在 PowerShell 7 中安装微软的认证模块，然后让声单使用它。此方式适用于本机工作台、CLI 和 MCP。
+
+```powershell
+Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser
+shengdan use-powershell --windows
+shengdan serve
+```
+
+在 Windows 工作台点「连接 Microsoft To Do」，在微软账户选择器里选个人账户，向 **Microsoft Graph Command Line Tools** 授予待办读写权限。声单读到默认清单后显示「已连接」，之后的录入自动写入。本机工作台、CLI 和 MCP 共用微软保存的登录。要使用设备代码方式，可在新配置中运行 `shengdan use-powershell` 后执行 `shengdan login`。`shengdan logout` 解除声单的本机绑定。[微软登录与缓存说明](https://learn.microsoft.com/en-us/powershell/microsoftgraph/authentication-commands)
 
 **首次配置应用**　发布者或有 Entra 应用注册权限的人配置一次，使用者可以共用其公开的应用程序（客户端）ID。当前发行版支持在连接面板输入自己的应用 ID，该设备会记住。自托管发布者可在 `docs/registration.js` 设置自己的公开应用 ID，使用者随后可直接登录。
 

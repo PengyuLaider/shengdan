@@ -1,6 +1,6 @@
 {
   "name": "shengdan-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "license": "MIT",
   "description": "Turn Chinese voice notes and notifications into concise Microsoft To Do checklists.",
   "type": "module",

@@ -228,6 +228,36 @@ test("loopback studio, protected notification inbox, source timestamp and automa
   assert.equal(receipt.sync, "synced");
   assert.equal(receipt.saved.items[0].id, rows[2].id);
 });
+test("a group notice syncs the participant's four actions with one deadline and replays once", async (t) => {
+  const { service, rows } = await fixture(t);
+  const notice = {
+    kind: "notification",
+    text: "参加春季讲座的同学，请在明天下午两点前到达报告厅就座，按时签到签退，现场由志愿者登记。座位表请查收，参会同学在南区就座。",
+    captureId: "notice-spring-talk",
+    capturedAt: "2026-11-28T09:00:00+08:00",
+    sourceName: "测试公告",
+    timeZone: "Asia/Shanghai",
+  };
+  const result = await service.incoming(notice);
+  assert.equal(result.sync, "synced");
+  assert.equal(result.saved.created, 4);
+  assert.deepEqual(
+    rows.map((row) => row.title),
+    ["查看座位表", "到报告厅，在南区就座", "签到", "签退"],
+  );
+  assert.deepEqual(
+    rows.flatMap((row) => row.dueDateTime ?? []),
+    [{ dateTime: "2026-11-29T14:00:00", timeZone: "China Standard Time" }],
+  );
+  assert.ok(rows[1].dueDateTime);
+  assert.ok(
+    rows.every(
+      (row) => row.body.content.includes("活动：春季讲座") && !row.isReminderOn,
+    ),
+  );
+  assert.equal((await service.incoming(notice)).saved.existing, 4);
+  assert.equal(rows.length, 4);
+});
 test("ntfy automatically syncs a streamed message and persists its resume position", async (t) => {
   const { service, rows } = await fixture(t);
   const ids = [];

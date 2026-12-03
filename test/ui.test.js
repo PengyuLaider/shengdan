@@ -52,6 +52,85 @@ function studio(options = {}, mode = {}) {
   const app = mount(document, win, mode);
   return { document, app, el: (id) => document.getElementById(id), data, win };
 }
+test("the local personal-account button connects without requesting an Entra app ID", async () => {
+  let connected = false;
+  let attempts = 0;
+  const { app, el } = studio(
+    {
+      async fetch(url, options) {
+        if (url.endsWith("/status"))
+          return Response.json({
+            session: "local-test",
+            configured: true,
+            connected,
+            powerShell: true,
+            autoSave: true,
+          });
+        if (url.endsWith("/connect")) {
+          assert.deepEqual(JSON.parse(options.body), {});
+          attempts++;
+          if (attempts === 1)
+            return Response.json({ error: "设备代码已过期" }, { status: 401 });
+          connected = true;
+          return Response.json({ connected: true });
+        }
+        if (url.endsWith("/lists")) return Response.json({ lists: [] });
+        if (url.endsWith("/retry")) return Response.json({ results: [] });
+        if (url.endsWith("/extract"))
+          return Response.json({ tasks: [], warnings: [] });
+        throw Error("Unexpected request " + url);
+      },
+    },
+    { local: true },
+  );
+  await app.ready;
+  assert.match(el("sync-state").textContent, /Graph Command Line Tools/);
+  el("connect").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(el("status").textContent, /设备代码已过期/);
+  assert.match(el("sync-state").textContent, /设备代码已过期/);
+  assert.equal(el("connect").disabled, false);
+  el("connect").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  assert.match(el("sync-state").textContent, /已连接.*自动同步/);
+  assert.doesNotMatch(el("status").textContent, /设备代码已过期/);
+  assert.equal(el("sign-in").hidden, true);
+});
+test("returning to the local studio shows an externally verified Windows sign-in", async () => {
+  let connected = false;
+  const events = new Map();
+  const { app, el } = studio(
+    {
+      addEventListener(name, handler) {
+        events.set(name, handler);
+      },
+      async fetch(url) {
+        if (url.endsWith("/status"))
+          return Response.json({
+            session: "local",
+            connected,
+            configured: true,
+            windowsLogin: true,
+            powerShell: true,
+            account: connected ? "verified" : null,
+            loginError: connected ? "" : "本次登录已超时",
+          });
+        if (url.endsWith("/lists")) return Response.json({ lists: [] });
+        if (url.endsWith("/extract"))
+          return Response.json({ tasks: [], warnings: [] });
+        throw Error("Unexpected request " + url);
+      },
+    },
+    { local: true },
+  );
+  await app.ready;
+  assert.match(el("sync-state").textContent, /已超时/);
+  connected = true;
+  await events.get("focus")();
+  assert.match(el("sync-state").textContent, /已连接.*自动同步/);
+  assert.equal(el("device-code").hidden, true);
+});
 test("static studio runs capture, examples, selection, edits, persistence, export and clear in a DOM", async () => {
   let copied;
   const { app, el, document, data } = studio({

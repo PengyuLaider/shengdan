@@ -113,14 +113,7 @@ export class Graph {
     );
     this.fetch = options.fetch || globalThis.fetch;
   }
-  async call(path, body) {
-    const url = path.startsWith(this.base + "/") ? path : this.base + path;
-    if (
-      !url.startsWith(this.base + "/") ||
-      (/^https?:/i.test(path) && !path.startsWith(this.base + "/"))
-    )
-      throw problem("Graph 返回了意外的分页地址。", 502);
-    let response;
+  async request(url, body) {
     let token;
     try {
       token = await this.getToken();
@@ -129,7 +122,7 @@ export class Graph {
       throw error;
     }
     try {
-      response = await this.fetch(url, {
+      return await this.fetch(url, {
         method: body === undefined ? "GET" : "POST",
         redirect: "error",
         signal: AbortSignal.timeout(16000),
@@ -145,6 +138,15 @@ export class Graph {
         503,
       );
     }
+  }
+  async call(path, body) {
+    const url = path.startsWith(this.base + "/") ? path : this.base + path;
+    if (
+      !url.startsWith(this.base + "/") ||
+      (/^https?:/i.test(path) && !path.startsWith(this.base + "/"))
+    )
+      throw problem("Graph 返回了意外的分页地址。", 502);
+    const response = await this.request(url, body);
     if (!response.ok) {
       const messages = {
         400: "任务或日期字段被拒绝",

@@ -12,6 +12,7 @@ import {
 } from "./schema.js";
 import { auth } from "./auth.js";
 import { Graph, saveTasks } from "./graph.js";
+import { PowerShellGraph } from "./graph-powershell.js";
 import { createDelivery } from "../docs/sync.js";
 import { Store, hash, problem } from "./store.js";
 
@@ -96,20 +97,28 @@ export function makeService({
   store = new Store(),
   env = process.env,
   graph,
+  runPowerShell,
   request = fetch,
 } = {}) {
-  const identity = auth(store, env);
-  const currentGraph = graph || new Graph(identity.token);
-  const delivery = createDelivery(store, (owner, payload) => {
-    const scopedGraph =
-      graph ||
-      new Graph(() => {
-        if (owner !== identity.owner())
-          throw problem("账户已更换，等待原账户重新登录。", 401);
-        return identity.token();
-      });
-    return saveTasks(scopedGraph, store, payload);
-  });
+  const identity = auth(store, env, runPowerShell);
+  function graphFor(owner = identity.owner()) {
+    if (graph) return graph;
+    function checkOwner() {
+      if (owner !== identity.owner())
+        throw Object.assign(problem("账户已更换，等待原账户重新登录。", 401), {
+          definitive: true,
+        });
+    }
+    const binding = identity.powerShell();
+    if (binding) return new PowerShellGraph(binding, checkOwner, runPowerShell);
+    return new Graph(() => {
+      checkOwner();
+      return identity.token();
+    });
+  }
+  const delivery = createDelivery(store, (owner, payload) =>
+    saveTasks(graphFor(owner), store, payload),
+  );
   async function capture(raw) {
     const input = captureSchema.parse(raw);
     const ctx = captureContext(input);
@@ -167,7 +176,7 @@ export function makeService({
     }
   }
   async function save(input) {
-    return saveTasks(currentGraph, store, saveSchema.parse(input));
+    return saveTasks(graphFor(), store, saveSchema.parse(input));
   }
   function syncOwner() {
     const owner = identity.owner();
@@ -265,14 +274,17 @@ export function makeService({
       connected: identity.ready(),
       account: identity.owner(),
       configured: identity.configured(),
+      powerShell: Boolean(identity.powerShell()),
       loginError: identity.loginError(),
       loginPending: identity.loginPending(),
+      loginPhase: identity.loginPhase(),
+      windowsLogin: identity.powerShell()?.method === "windows",
       engine: env.SHENGDAN_OLLAMA_MODEL ? "ollama" : "local",
       audio:
         Boolean(env.SHENGDAN_TRANSCRIBE_URL) || process.platform === "win32",
     }),
     lists: async () =>
-      (await currentGraph.lists()).map((x) => ({
+      (await graphFor().lists()).map((x) => ({
         id: x.id,
         name: x.displayName,
         default: x.wellknownListName === "defaultList",

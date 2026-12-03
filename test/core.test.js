@@ -9,6 +9,129 @@ const ctx = {
   timeZone: "Asia/Shanghai",
 };
 const parse = (text, extra) => extract(text, { ...ctx, ...extra });
+const campusNotice = [
+  "@全体成员",
+  "再次提醒明天下午参加春季论坛、青年交流会的同学，务必在14:15之前到达交流厅就坐，按时签到签退，现场由志愿者清点人数。",
+  "更新后的座位表请查收，参会同学在东侧区域就坐：",
+].join("\n");
+
+test("an audience notice keeps the full event, assigns only attendee actions and binds the cutoff to arrival", () => {
+  const { tasks, warnings } = parse(campusNotice, { kind: "notification" });
+  assert.deepEqual(
+    tasks.map((t) => t.title),
+    ["查看更新后的座位表", "到交流厅，在东侧区域就坐", "签到", "签退"],
+  );
+  assert.deepEqual(
+    tasks.map((t) => t.due),
+    ["", "2026-11-29T14:15", "", ""],
+  );
+  assert.ok(
+    tasks.every((t) => t.notes === "活动：春季论坛、青年交流会" && !t.remindAt),
+  );
+  assert.deepEqual(warnings, []);
+  const forwarded = parse(campusNotice, {
+    kind: "notification",
+    capturedAt: null,
+  });
+  assert.deepEqual(
+    forwarded.tasks.map((t) => t.title),
+    tasks.map((t) => t.title),
+  );
+  assert.ok(forwarded.tasks.every((t) => !t.due && !t.remindAt));
+  assert.match(forwarded.tasks[1].notes, /14:15/);
+  assert.match(forwarded.warnings.join(" "), /原消息的日期/);
+});
+
+test("seating and timing can precede arrival; new events and unrelated tasks start a fresh context", () => {
+  const { tasks } = parse(
+    "参加秋季培训的同学，请在北区就座，明天下午两点前抵达礼堂入座，到场签到、离场签退。参加冬季论坛的同学，请于周一上午九点前到达大厅就坐。另外请上传作业。",
+    { kind: "notification" },
+  );
+  assert.deepEqual(
+    tasks.map((t) => t.title),
+    ["到礼堂，在北区就座", "到场签到", "离场签退", "到达大厅就坐", "上传作业"],
+  );
+  assert.equal(tasks[0].due, "2026-11-29T14:00");
+  assert.match(tasks[3].notes, /冬季论坛/);
+  assert.doesNotMatch(tasks[3].notes, /秋季/);
+  assert.equal(tasks[4].notes, "");
+});
+
+test("unpunctuated dictation shares the day across explicit clocks and keeps reminder times separate", () => {
+  const { tasks } = parse(
+    "明天上午九点去银行下午三点取快递晚上八点提醒我给妈妈打电话",
+  );
+  assert.deepEqual(
+    tasks.map((t) => [t.title, t.due, t.remindAt]),
+    [
+      ["去银行", "2026-11-29T09:00", ""],
+      ["取快递", "2026-11-29T15:00", ""],
+      ["给妈妈打电话", "", "2026-11-29T20:00"],
+    ],
+  );
+  const list = parse(
+    "明天有三件事：买牛奶和鸡蛋、取快递、写周报。今晚八点提醒我关窗",
+  ).tasks;
+  assert.deepEqual(
+    list.map((t) => t.title),
+    ["买牛奶和鸡蛋", "取快递", "写周报", "关窗"],
+  );
+  assert.ok(list.slice(0, 3).every((t) => t.due === "2026-11-29"));
+  assert.equal(list[3].remindAt, "2026-11-28T20:00");
+});
+
+test("materials, recipient complements, written titles and filenames stay with their deliverable", () => {
+  const { tasks } = parse(
+    "请打印并提交《明天、下午三点怎么办？》，附件包括《技术和方法》和成绩单，命名为“姓名-学号”。再下载签到签退表。",
+    { kind: "notification" },
+  );
+  assert.deepEqual(
+    tasks.map((t) => t.title),
+    ["打印并提交《明天、下午三点怎么办？》", "下载签到签退表"],
+  );
+  assert.deepEqual(tasks[0].steps, ["附上《技术和方法》", "附上成绩单"]);
+  assert.equal(tasks[0].due, "");
+  assert.match(tasks[0].notes, /姓名-学号/);
+  assert.deepEqual(
+    parse("打印材料并交给老师").tasks.map((t) => t.title),
+    ["打印材料并交给老师"],
+  );
+});
+
+test("third-party, completed and negated actions do not suppress a new personal request", () => {
+  const draft = parse(
+    "无需签到签退，工作人员负责登记并发放资料。我已经提交了初稿，导师让我负责核对数据。",
+    { kind: "notification" },
+  );
+  assert.deepEqual(
+    draft.tasks.map((t) => t.title),
+    ["核对数据"],
+  );
+  assert.deepEqual(
+    parse("请统计参加讲座的同学。", { kind: "notification" }).tasks.map(
+      (t) => t.title,
+    ),
+    ["统计参加讲座的同学"],
+  );
+});
+
+test("spoken corrections, rescheduling and alternatives preserve the intended action", () => {
+  const corrected = parse("明天下午四点交报告，不对，改成五点半。").tasks;
+  assert.equal(corrected.length, 1);
+  assert.equal(corrected[0].due, "2026-11-29T17:30");
+  const meeting = parse(
+    "原定周四的答辩取消了，改到下周一上午九点，请带好学生证。",
+    { kind: "notification" },
+  ).tasks;
+  assert.equal(meeting.length, 1);
+  assert.match(meeting[0].notes, /2026-11-30 09:00/);
+  assert.deepEqual(meeting[0].steps, ["带上学生证"]);
+  const [conditional] = parse("如果下雨就改为线上参会，否则到教学楼集合。", {
+    kind: "notification",
+  }).tasks;
+  assert.match(conditional.title, /如果下雨.*线上参会/);
+  assert.match(conditional.notes, /否则.*教学楼集合/);
+});
 test("Windows speech AM and PM notation stays out of the task title", () => {
   const a = parse("明天9:00 AM提醒我买牛奶").tasks[0];
   const p = parse("今天2:30 PM提醒我回电话").tasks[0];

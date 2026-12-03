@@ -12,6 +12,7 @@ const help = `声单 Shengdan · 将通知和口述变成待办
   shengdan audio <音频文件>          转写录音并提取待办
   shengdan watch <ntfy 主题地址>     持续接收通知，--once 处理一条后退出
   shengdan login [--client-id ID]    首次连接 Microsoft To Do，之后自动同步
+  shengdan use-powershell [pwsh路径] [--windows]  使用微软工具连接个人 To Do
   shengdan lists | sync | logout    查看清单、重试待同步记录或登出
   shengdan --version
 
@@ -40,6 +41,7 @@ async function main() {
       save: { type: "boolean" },
       preview: { type: "boolean" },
       "client-id": { type: "string" },
+      windows: { type: "boolean" },
       once: { type: "boolean" },
       kind: { type: "string" },
       at: { type: "string" },
@@ -65,6 +67,8 @@ async function main() {
     throw new Error("--preview 与 --save 只能选一个。");
   if (values["client-id"] && command !== "login")
     throw new Error("--client-id 用于 shengdan login。");
+  if (values.windows && command !== "use-powershell")
+    throw new Error("--windows 用于 shengdan use-powershell。");
   const automatic = !values.preview;
   if (automatic && ["watch", "mcp"].includes(command)) {
     const retry = () => service.retry().catch(() => {});
@@ -94,6 +98,18 @@ async function main() {
         console.log("声单 http://127.0.0.1:" + server.address().port + "/"),
       );
       return;
+    }
+    case "use-powershell": {
+      const connected = await service.identity.usePowerShell(
+        rest[0],
+        values.windows ? "windows" : undefined,
+      );
+      console.log(
+        connected
+          ? "已通过微软官方工具读到默认 To Do 清单。"
+          : "已启用 Graph PowerShell。请在本机工作台点「连接 Microsoft To Do」，或运行 shengdan login。",
+      );
+      break;
     }
     case "login":
       if (values["client-id"]) service.identity.configure(values["client-id"]);

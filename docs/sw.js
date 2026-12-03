@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const prefix = "shengdan:" + new URL(scope).pathname + ":";
-const cacheName = prefix + "1.1.0-v1";
+const cacheName = prefix + "1.2.0";
 const shareCache = prefix + "shares";
 const shell = [
   "./",
@@ -18,6 +18,7 @@ const shell = [
   "./audio-worklet.js",
   "./style.css",
   "./core.js",
+  "./clauses.js",
   "./time.js",
   "./manifest.webmanifest",
   "./favicon.ico",
