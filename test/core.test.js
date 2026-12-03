@@ -132,6 +132,31 @@ test("spoken corrections, rescheduling and alternatives preserve the intended ac
   assert.match(conditional.title, /如果下雨.*线上参会/);
   assert.match(conditional.notes, /否则.*教学楼集合/);
 });
+test("generic addressees and spoken list headings do not become actions", () => {
+  const meeting = parse(
+    "请参会同学下午两点前到场，按时签到签退，志愿者负责清点人数。",
+    { kind: "notification" },
+  );
+  assert.deepEqual(
+    meeting.tasks.map((task) => task.title),
+    ["到场", "签到", "签退"],
+  );
+  const spoken = parse(
+    "我有三件事：一、把周报发给老师；二、给同事回电话；三、买牛奶和鸡蛋。",
+  );
+  assert.deepEqual(
+    spoken.tasks.map((task) => task.title),
+    ["给老师发周报", "给同事回电话", "买牛奶和鸡蛋"],
+  );
+  const [review, materials] = parse(
+    "明天下午三点参加产品评审。学生证和门票请随身带好。",
+    { kind: "notification" },
+  ).tasks;
+  assert.equal(review.due, "");
+  assert.match(review.notes, /2026-11-29 15:00/);
+  assert.equal(materials.title, "带上学生证和门票");
+});
+
 test("Windows speech AM and PM notation stays out of the task title", () => {
   const a = parse("明天9:00 AM提醒我买牛奶").tasks[0];
   const p = parse("今天2:30 PM提醒我回电话").tasks[0];
