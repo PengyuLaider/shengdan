@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#153e35" />
+    <meta name="referrer" content="no-referrer" />
     <meta name="shengdan-mode" content="static" />
     <meta
       name="description"
@@ -45,7 +46,10 @@
       <section class="intro">
         <div>
           <h1>把想法变成<span>待办。</span></h1>
-          <p>说一段话，或贴一条通知。把行动、材料和时间整理到一张清单上。</p>
+          <p>
+            连接 Microsoft To Do
+            后，说完一段话或粘贴一条通知，待办就会自动出现在你的清单里。
+          </p>
         </div>
         <div class="signal" aria-hidden="true">
           <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
@@ -110,7 +114,7 @@
           </details>
           <div class="run-row">
             <button id="extract" class="primary">
-              整理待办
+              <span id="submit-label">整理待办</span>
               <svg class="arrow" aria-hidden="true" viewBox="0 0 16 16">
                 <path d="M3 13 13 3M5 3h8v8" />
               </svg></button
@@ -141,19 +145,38 @@
             </div>
           </div>
           <div class="connection">
+            <p id="sync-state">
+              连接后，录音和通知将自动写入 Microsoft To Do。
+            </p>
             <div id="local-actions" hidden>
               <label for="list">写入位置</label
               ><select id="list">
                 <option value="">默认“任务”清单</option></select
-              ><button id="save">写入 To Do</button>
+              ><button id="save">写入所选</button>
+              <a href="https://to-do.office.com/tasks/"
+                >查看 Microsoft To Do ↗</a
+              >
             </div>
-            <a
-              id="connect"
-              href="https://github.com/PengyuLaider/shengdan#connect"
-              >连接 Microsoft To Do
-              <svg class="arrow" aria-hidden="true" viewBox="0 0 16 16">
-                <path d="M3 13 13 3M5 3h8v8" /></svg
-            ></a>
+            <button id="connect" type="button">连接 Microsoft To Do</button>
+            <button id="disconnect" type="button" class="subtle" hidden>
+              断开此设备
+            </button>
+            <form id="sign-in" hidden>
+              <label id="client-field"
+                >应用程序（客户端）ID
+                <input
+                  id="client-id"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+              <button type="submit">用微软账户授权</button>
+              <a href="https://github.com/PengyuLaider/shengdan#connect"
+                >首次配置说明 ↗</a
+              >
+            </form>
+            <p id="device-code" hidden></p>
           </div>
         </section>
       </div>
@@ -164,7 +187,7 @@
         ><button data-example="receipt">收件回执</button>
       </div>
       <details id="inbox" class="incoming" hidden>
-        <summary>自动收到的通知</summary>
+        <summary>最近录入</summary>
         <button id="refresh">刷新收件箱</button>
         <div id="incoming-items"></div>
       </details>

@@ -1,6 +1,6 @@
 {
   "name": "shengdan-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "Turn Chinese voice notes and notifications into concise Microsoft To Do checklists.",
   "type": "module",
@@ -14,7 +14,8 @@
     "start": "node bin/shengdan.js serve",
     "mcp": "node bin/shengdan.js mcp",
     "test": "node --test",
-    "check": "prettier --check bin src/**/*.js docs/*.js docs/*.css docs/*.html test && node --check bin/shengdan.js"
+    "vendor:msal": "node scripts/vendor-msal.mjs",
+    "check": "prettier --check bin src/**/*.js docs/*.js docs/*.css docs/*.html test scripts/vendor-msal.mjs && node --check bin/shengdan.js && node scripts/vendor-msal.mjs --check"
   },
   "files": [
     "bin",
@@ -41,6 +42,7 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
+    "@azure/msal-browser": "5.31.0",
     "@modelcontextprotocol/client": "^2.4.0",
     "linkedom": "^0.18.12",
     "prettier": "3.10.1"

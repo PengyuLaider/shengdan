@@ -5,11 +5,16 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { Store } from "../src/store.js";
 import { Graph, saveTasks } from "../src/graph.js";
 import { makeService, transcribe } from "../src/service.js";
 import { createWebServer } from "../src/web.js";
 import { watchTopic } from "../src/watch.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { createMcp } from "../src/mcp.js";
 
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
@@ -51,7 +56,8 @@ async function fixture(t, opts = {}) {
             }
           : {
               value: [],
-              "@odata.nextLink": base + "/v1.0/me/todo/lists?page=2",
+              "@odata.nextLink":
+                (opts.paginationOrigin || base) + "/v1.0/me/todo/lists?page=2",
             },
       );
     if (path === "/v1.0/me/todo/lists/main/tasks") {
@@ -93,7 +99,11 @@ async function fixture(t, opts = {}) {
     store,
     rows,
     bodies,
-    service: makeService({ store, graph, env: {} }),
+    service: makeService({
+      store,
+      graph,
+      env: { SHENGDAN_ACCESS_TOKEN: "integration-value" },
+    }),
   };
 }
 const job = {
@@ -161,7 +171,7 @@ test("loopback studio, protected notification inbox, source timestamp and automa
   const { service, rows } = await fixture(t);
   const base = await listen(
     t,
-    createWebServer(service, { inboxToken: "test-inbox", autoSave: true }),
+    createWebServer(service, { inboxToken: "test-inbox" }),
   );
   const post = (path, body, headers = {}) =>
     fetch(base + path, {
@@ -192,21 +202,34 @@ test("loopback studio, protected notification inbox, source timestamp and automa
     { "x-shengdan-session": session },
   );
   assert.equal(preview.status, 200);
-  assert.equal(
-    (
-      await (
-        await post(
-          "/api/inbox",
-          { ...input, captureId: "event-2", capturedAt: null },
-          { authorization: "Bearer test-inbox" },
-        )
-      ).json()
-    ).saved,
-    null,
-  );
+  const unknown = await (
+    await post(
+      "/api/inbox",
+      { ...input, captureId: "event-2", capturedAt: null },
+      { authorization: "Bearer test-inbox" },
+    )
+  ).json();
+  assert.equal(unknown.saved.created, 1);
+  assert.ok(unknown.draft.warnings.length);
+  assert.equal(rows[1].dueDateTime, undefined);
+  assert.match(rows[1].body.content, /明天/);
+  const studioDraft = await preview.json();
+  const receipt = await (
+    await post(
+      "/api/sync",
+      {
+        captureId: "studio-finished",
+        tasks: studioDraft.tasks,
+        timeZone: studioDraft.timeZone,
+      },
+      { "x-shengdan-session": session },
+    )
+  ).json();
+  assert.equal(receipt.sync, "synced");
+  assert.equal(receipt.saved.items[0].id, rows[2].id);
 });
-test("ntfy consumes a streamed message and persists its resume position", async (t) => {
-  const { service } = await fixture(t);
+test("ntfy automatically syncs a streamed message and persists its resume position", async (t) => {
+  const { service, rows } = await fixture(t);
   const ids = [];
   const base = await listen(
     t,
@@ -237,6 +260,8 @@ test("ntfy consumes a streamed message and persists its resume position", async 
   assert.match(ids[1], /since=abc/);
   assert.equal(result.draft.tasks[0].title, "准备报名表");
   assert.equal(service.recent().length, 1);
+  assert.equal(result.saved.existing, 1);
+  assert.equal(rows.length, 1);
 });
 test("speech file goes over multipart; Ollama structured results are validated and have a usable fallback", async (t) => {
   const { store } = await fixture(t);
@@ -279,4 +304,186 @@ test("speech file goes over multipart; Ollama structured results are validated a
   const draft = await broken.capture({ text });
   assert.equal(draft.engine, "local");
   assert.ok(draft.warnings.length);
+});
+
+test("the MCP single-call tool transcribes, writes to Graph and returns the existing task on replay", async (t) => {
+  const { graph, store, rows } = await fixture(t);
+  let transcriptions = 0;
+  const service = makeService({
+    graph,
+    store,
+    env: {
+      SHENGDAN_ACCESS_TOKEN: "integration-value",
+      SHENGDAN_TRANSCRIBE_URL: "http://speech.local/inference",
+    },
+    request: async (_url, request) => {
+      transcriptions++;
+      assert.ok(request.body.get("file"));
+      return Response.json({ text: "明天上午九点提醒我买牛奶" });
+    },
+  });
+  const server = createMcp(service);
+  const client = new Client(
+    { name: "voice-check", version: "1.0.0" },
+    { versionNegotiation: { mode: "legacy" } },
+  );
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  try {
+    const args = {
+      captureId: "utterance-1",
+      audioBase64: Buffer.from("RIFF-test").toString("base64"),
+      format: "wav",
+      capturedAt: "2026-12-03T12:00:00+08:00",
+      timeZone: "Asia/Shanghai",
+    };
+    const result = await client.callTool({
+      name: "capture_to_todo",
+      arguments: args,
+    });
+    assert.equal(result.structuredContent.sync, "synced");
+    assert.equal(result.structuredContent.saved.items[0].id, "t1");
+    assert.equal(rows[0].title, "买牛奶");
+    assert.equal(rows[0].reminderDateTime.dateTime, "2026-12-04T09:00:00");
+    assert.equal(rows[0].dueDateTime, undefined);
+    const replay = await client.callTool({
+      name: "capture_to_todo",
+      arguments: args,
+    });
+    assert.equal(replay.structuredContent.saved.existing, 1);
+    assert.equal(transcriptions, 1);
+    assert.equal(rows.length, 1);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("a persisted automatic delivery recovers an uncertain write on restart only for its owner", async (t) => {
+  const { graph, rows } = await fixture(t, { lostTask: true });
+  const folder = await mkdtemp(join(tmpdir(), "shengdan-delivery-"));
+  const input = {
+    captureId: "agenda-1",
+    text: "请提交报名表，附上签字页和成绩单。",
+    timeZone: "Asia/Shanghai",
+  };
+  let store = new Store(folder);
+  const make = (token) =>
+    makeService({ store, graph, env: { SHENGDAN_ACCESS_TOKEN: token } });
+  try {
+    const initial = make("user-a");
+    const failure = await initial.submit(input);
+    assert.equal(failure.sync, "queued");
+    assert.equal(rows.length, 1);
+    store.close();
+    store = new Store(folder);
+    store.db.exec("UPDATE todo_queue SET next_try=0");
+    assert.deepEqual(await make("user-b").retry(), []);
+    assert.equal(rows[0].steps.length, 0);
+    const resumed = make("user-a");
+    const [done] = await resumed.retry();
+    assert.equal(done.sync, "synced");
+    assert.equal(done.saved.items[0].id, rows[0].id);
+    assert.equal(rows[0].steps.length, 2);
+    assert.equal((await resumed.submit(input)).saved.existing, 1);
+    assert.equal(
+      (await resumed.submit({ ...input, captureId: "preview-only" }, false))
+        .sync,
+      "preview",
+    );
+    assert.equal(
+      (
+        await resumed.submit({
+          ...input,
+          captureId: "receipt",
+          text: "收到，已收悉。",
+        })
+      ).sync,
+      "empty",
+    );
+    assert.equal(rows.length, 1);
+  } finally {
+    store.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("the installed-style CLI automatically writes without --save and preserves preview and replay", async (t) => {
+  const { graph, rows } = await fixture(t, {
+    paginationOrigin: "https://graph.microsoft.com",
+  });
+  const home = await mkdtemp(join(tmpdir(), "shengdan-cli-"));
+  const bin = fileURLToPath(new URL("../bin/shengdan.js", import.meta.url));
+  const endpoint = "https://graph.microsoft.com/v1.0";
+  const fixtureFetch =
+    "const native=globalThis.fetch;globalThis.fetch=(url,opts)=>native(String(url).replace(" +
+    JSON.stringify(endpoint) +
+    "," +
+    JSON.stringify(graph.base) +
+    "),opts);";
+  const hook =
+    "--import=data:text/javascript," + encodeURIComponent(fixtureFetch);
+  const run = async (...options) => {
+    const result = await promisify(execFile)(
+      process.execPath,
+      [
+        hook,
+        bin,
+        "capture",
+        "明天上午九点提醒我买菜",
+        "--zone",
+        "Asia/Shanghai",
+        "--json",
+        ...options,
+      ],
+      {
+        env: {
+          ...process.env,
+          SHENGDAN_HOME: home,
+          SHENGDAN_ACCESS_TOKEN: "integration-value",
+          SHENGDAN_OLLAMA_MODEL: "",
+        },
+      },
+    );
+    return JSON.parse(result.stdout);
+  };
+  try {
+    assert.equal((await run("--preview")).sync, "preview");
+    assert.equal(rows.length, 0);
+    const first = await run();
+    assert.equal(first.sync, "synced", first.message);
+    assert.equal(first.saved.created, 1);
+    const again = await run("--id", first.captureId);
+    assert.equal(again.saved.existing, 1);
+    assert.equal(rows.length, 1);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("automatic notifications captured before authorization are delivered on first login only; later sign-outs retain the original owner", async (t) => {
+  const { graph, store, rows } = await fixture(t);
+  const env = {};
+  const app = makeService({ store, graph, env });
+  const notice = { text: "请提交预算", captureId: "budget-1" };
+  assert.equal((await app.incoming(notice)).sync, "needs_login");
+  assert.equal(
+    (await app.incoming({ ...notice, captureId: "preview" }, false)).sync,
+    "preview",
+  );
+  assert.equal(rows.length, 0);
+  env.SHENGDAN_ACCESS_TOKEN = "owner-one";
+  assert.equal((await app.retry())[0].sync, "synced");
+  assert.equal(rows.length, 1);
+  delete env.SHENGDAN_ACCESS_TOKEN;
+  assert.equal(
+    (await app.incoming({ ...notice, captureId: "budget-2" })).sync,
+    "needs_login",
+  );
+  env.SHENGDAN_ACCESS_TOKEN = "owner-two";
+  assert.deepEqual(await app.retry(), []);
+  env.SHENGDAN_ACCESS_TOKEN = "owner-one";
+  assert.equal((await app.retry())[0].sync, "synced");
+  assert.equal(rows.length, 2);
 });

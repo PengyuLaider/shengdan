@@ -30,6 +30,7 @@ for (const version of ["2025-11-25", "2026-07-28"])
         assert.deepEqual(
           (await client.listTools()).tools.map((t) => t.name).sort(),
           [
+            "capture_to_todo",
             "extract_tasks",
             "list_task_lists",
             "save_tasks",
@@ -46,6 +47,12 @@ for (const version of ["2025-11-25", "2026-07-28"])
         });
         assert.equal(r.structuredContent.tasks[0].remindAt, "2026-11-29T09:00");
         assert.ok(r.structuredContent.captureId);
+        const unsynced = await client.callTool({
+          name: "capture_to_todo",
+          arguments: { captureId: "voice-41", text: "明天买菜" },
+        });
+        assert.equal(unsynced.structuredContent.sync, "needs_login");
+        assert.equal(unsynced.structuredContent.saved, null);
         const empty = await client.callTool({
           name: "save_tasks",
           arguments: { captureId: "empty", tasks: [] },

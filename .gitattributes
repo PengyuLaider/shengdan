@@ -3,3 +3,4 @@
 *.cs text eol=lf
 *.png binary
 *.ico binary
+/docs/vendor/* -text

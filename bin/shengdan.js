@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { markdown } from "../docs/core.js";
+import metadata from "../package.json" with { type: "json" };
 
 const help = `声单 Shengdan · 将通知和口述变成待办
   shengdan serve [--port 4317]       启动本地录入页，只输出地址
@@ -10,12 +11,13 @@ const help = `声单 Shengdan · 将通知和口述变成待办
   shengdan capture [文本]            从参数、标准输入或 --file 读取原文
   shengdan audio <音频文件>          转写录音并提取待办
   shengdan watch <ntfy 主题地址>     持续接收通知，--once 处理一条后退出
-  shengdan lists | login | logout   查看清单、设备代码登录或清除本地授权
+  shengdan login [--client-id ID]    首次连接 Microsoft To Do，之后自动同步
+  shengdan lists | sync | logout    查看清单、重试待同步记录或登出
   shengdan --version
 
   capture / audio: --kind voice|notification  --at <ISO 时间>  --zone <IANA 时区>
-                   --json  --save  --id <稳定来源编号>  --list <清单 ID>
-  serve / watch:   --save 明确开启收到通知后自动写入 Microsoft To Do
+                   --json  --id <可重用的来源编号>  --list <清单 ID>
+  登录后默认写入 Microsoft To Do。--preview 只整理本次输入，--save 兼容旧命令。
   语音转写：SHENGDAN_TRANSCRIBE_URL   微软授权：SHENGDAN_CLIENT_ID`;
 
 async function stdinText() {
@@ -36,6 +38,8 @@ async function main() {
       version: { type: "boolean" },
       json: { type: "boolean" },
       save: { type: "boolean" },
+      preview: { type: "boolean" },
+      "client-id": { type: "string" },
       once: { type: "boolean" },
       kind: { type: "string" },
       at: { type: "string" },
@@ -48,15 +52,25 @@ async function main() {
   });
   const [command, ...rest] = positionals;
   if (values.version) {
-    console.log("1.0.0");
+    console.log(metadata.version);
     return;
   }
   if (values.help || !command) {
     console.log(help);
     return;
   }
-  const { makeService, readAudioFile } = await import("../src/service.js");
+  const { makeService, loadAudioFile } = await import("../src/service.js");
   const service = makeService();
+  if (values.preview && values.save)
+    throw new Error("--preview 与 --save 只能选一个。");
+  if (values["client-id"] && command !== "login")
+    throw new Error("--client-id 用于 shengdan login。");
+  const automatic = !values.preview;
+  if (automatic && ["watch", "mcp"].includes(command)) {
+    const retry = () => service.retry().catch(() => {});
+    retry();
+    setInterval(retry, 30000).unref();
+  }
   switch (command) {
     case "mcp": {
       const { runMcp } = await import("../src/mcp.js");
@@ -70,7 +84,7 @@ async function main() {
       const { createWebServer } = await import("../src/web.js");
       const server = createWebServer(service, {
         inboxToken: process.env.SHENGDAN_INBOX_TOKEN,
-        autoSave: Boolean(values.save),
+        autoSave: automatic,
       });
       server.on("error", (error) => {
         console.error(error.message);
@@ -82,8 +96,10 @@ async function main() {
       return;
     }
     case "login":
+      if (values["client-id"]) service.identity.configure(values["client-id"]);
       await service.identity.login((message) => console.log(message));
-      console.log("已登录 Microsoft To Do。");
+      await service.retry();
+      console.log("已连接 Microsoft To Do。之后的新录入会自动同步。");
       break;
     case "logout":
       service.identity.logout();
@@ -92,13 +108,16 @@ async function main() {
     case "lists":
       console.log(JSON.stringify(await service.lists(), null, 2));
       break;
+    case "sync":
+      console.log(JSON.stringify(await service.retry(), null, 2));
+      break;
     case "watch": {
       const { watchTopic } = await import("../src/watch.js");
       if (!rest[0]) throw new Error("需要 ntfy 主题地址。");
       const controller = new AbortController();
       process.once("SIGINT", () => controller.abort());
       await watchTopic(rest[0], service, {
-        save: values.save,
+        save: automatic,
         once: values.once,
         signal: controller.signal,
         report: (result) => console.log(JSON.stringify(result)),
@@ -110,29 +129,30 @@ async function main() {
     case "audio": {
       if (command === "audio" && !rest[0])
         throw new Error("需要音频文件路径。");
-      const text =
-        command === "audio"
-          ? await readAudioFile(rest[0])
-          : values.file
-            ? await readFile(values.file, "utf8")
-            : rest.join(" ") || (await stdinText());
-      const draft = await service.capture({
-        text,
+      if (automatic) await service.retry();
+      const source = {
+        captureId: values.id || randomUUID(),
+        listId: values.list,
         kind: values.kind || "voice",
         capturedAt: values.at,
         timeZone: values.zone,
-      });
-      draft.captureId = values.id || randomUUID();
-      if (command === "audio") draft.transcript = text;
-      if (values.save && !values.id)
-        throw new Error("写入时请用 --id 提供本次录入的稳定编号，以便重试。");
-      if (values.save && draft.warnings.length)
-        throw new Error("请核对草稿后写入：" + draft.warnings.join("，"));
-      const saved = values.save
-        ? await service.save({ ...draft, listId: values.list })
-        : null;
+      };
+      let result;
+      if (command === "audio") {
+        const { bytes, format } = await loadAudioFile(rest[0]);
+        result = await service.submitAudio(bytes, format, source, automatic);
+      } else {
+        const text = values.file
+          ? await readFile(values.file, "utf8")
+          : rest.join(" ") || (await stdinText());
+        result = await service.submit({ ...source, text }, automatic);
+      }
+      const { draft, saved, sync, message, transcript } = result;
+      if (transcript) draft.transcript = transcript;
       if (values.json)
-        console.log(JSON.stringify({ ...draft, saved }, null, 2));
+        console.log(
+          JSON.stringify({ ...draft, saved, sync, message }, null, 2),
+        );
       else {
         console.log(
           markdown(draft.tasks, draft.timeZone) || "没有需要处理的待办。",
@@ -142,7 +162,15 @@ async function main() {
           console.log(
             "新建 " + saved.created + "，已存在 " + saved.existing + "。",
           );
+        if (sync === "needs_login")
+          console.error("录入已排队，连接 Microsoft To Do 后会自动写入。");
+        if (sync === "queued" || sync === "attention")
+          console.error(
+            "尚未写入 To Do。录入编号 " + draft.captureId + " · " + message,
+          );
       }
+      if (values.save && !["synced", "empty"].includes(sync))
+        process.exitCode = 1;
       break;
     }
     default:

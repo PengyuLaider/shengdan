@@ -23,23 +23,34 @@ test("microphone PCM is encoded as a 16 kHz mono WAV for native speech recogniti
   assert.equal(buffer.readUInt32LE(40), 3200);
   assert.equal(buffer.length, 3244);
 });
-function studio(options = {}) {
-  const { document } = parseHTML(html);
-  const data = new Map();
+function studio(options = {}, mode = {}) {
+  const { document } = parseHTML(
+    mode.local ? html.replace('content="static"', 'content="local"') : html,
+  );
+  const data = mode.storageData || new Map();
   const win = {
     crypto: webcrypto,
-    location: { hash: "", pathname: "/shengdan/" },
+    location: {
+      hash: "",
+      pathname: "/shengdan/",
+      href: "https://example.org/shengdan/",
+    },
     history: { replaceState() {} },
     navigator: {},
     localStorage: {
       setItem: (k, v) => data.set(k, v),
-      getItem: (k) => data.get(k),
+      getItem: (k) => data.get(k) ?? null,
       removeItem: (k) => data.delete(k),
+      key: (i) => Array.from(data.keys())[i],
+      get length() {
+        return data.size;
+      },
     },
     ...options,
   };
-  const app = mount(document, win);
-  return { document, app, el: (id) => document.getElementById(id), data };
+  win.location.href ||= "https://example.org/shengdan/";
+  const app = mount(document, win, mode);
+  return { document, app, el: (id) => document.getElementById(id), data, win };
 }
 test("static studio runs capture, examples, selection, edits, persistence, export and clear in a DOM", async () => {
   let copied;
@@ -134,6 +145,7 @@ test("installable share target intercepts shared text and redirects within proje
   for (const asset of manifest.icons)
     await access(new URL("../docs/" + asset.src, import.meta.url));
   const handlers = {};
+  const shares = new Map();
   const scope = "https://example.org/shengdan/";
   const code = await readFile(
     new URL("../docs/sw.js", import.meta.url),
@@ -146,6 +158,10 @@ test("installable share target intercepts shared text and redirects within proje
     },
     URL,
     Response,
+    crypto: webcrypto,
+    caches: {
+      open: async () => ({ put: (key, value) => shares.set(key, value) }),
+    },
   });
   const request = new Request(scope + "shared", {
     method: "POST",
@@ -162,8 +178,238 @@ test("installable share target intercepts shared text and redirects within proje
   assert.equal(response.status, 303);
   const url = new URL(response.headers.get("location"));
   assert.equal(url.pathname, "/shengdan/");
+  const id = new URLSearchParams(url.hash.slice(1)).get("shareId");
+  assert.ok(id);
   assert.equal(
-    new URLSearchParams(url.hash.slice(1)).get("share"),
+    await shares.get(scope + ".shares/" + id).text(),
     "班群\n请发报告",
   );
+  handlers.fetch({
+    request: new Request(scope + "shared", {
+      method: "POST",
+      headers: {
+        Origin: "https://other.invalid",
+        "Sec-Fetch-Site": "cross-site",
+      },
+      body: new URLSearchParams({ text: "请交预算" }),
+    }),
+    respondWith: (p) => {
+      promise = p;
+    },
+  });
+  assert.ok(
+    new URL((await promise).headers.get("location")).hash.startsWith("#share="),
+  );
+});
+
+function paste(studio, text, type = "insertFromPaste") {
+  studio.el("source").value = text;
+  const event = new studio.document.defaultView.Event("input");
+  Object.defineProperty(event, "inputType", { value: type });
+  studio.el("source").dispatchEvent(event);
+}
+async function waitFor(condition) {
+  const until = Date.now() + 3000;
+  while (!condition()) {
+    if (Date.now() > until) {
+      assert.ok(condition(), "expected studio state before timeout");
+    }
+    await new Promise((r) => setTimeout(r, 12));
+  }
+}
+test("signed-in Pages studio sends finished voice and paste directly to Graph without a save click", async () => {
+  const id = "11111111-1111-4111-8111-111111111111",
+    rows = [],
+    tokens = [];
+  let recognizer, config;
+  const account = { homeAccountId: "personal-user" };
+  const sdk = {
+    createStandardPublicClientApplication: async (input) => {
+      config = input;
+      return {
+        handleRedirectPromise: async () => null,
+        getActiveAccount: () => account,
+        acquireTokenSilent: async (req) => {
+          tokens.push(req);
+          return { accessToken: "browser-test" };
+        },
+      };
+    },
+  };
+  class Recognition {
+    constructor() {
+      recognizer = this;
+    }
+    start() {
+      this.onstart();
+    }
+    stop() {
+      this.onend();
+    }
+  }
+  const ui = studio(
+    {
+      msal: sdk,
+      SpeechRecognition: Recognition,
+      navigator: { locks: { request: (_key, callback) => callback() } },
+      fetch: async (url, request) => {
+        assert.equal(request.headers.Authorization, "Bearer browser-test");
+        if (url === "https://graph.microsoft.com/v1.0/me/todo/lists")
+          return Response.json({
+            value: [
+              {
+                id: "tasks",
+                displayName: "任务",
+                wellknownListName: "defaultList",
+              },
+            ],
+          });
+        assert.equal(
+          url,
+          "https://graph.microsoft.com/v1.0/me/todo/lists/tasks/tasks",
+        );
+        assert.equal(request.method, "POST");
+        rows.push(JSON.parse(request.body));
+        return Response.json({ id: "item-" + rows.length }, { status: 201 });
+      },
+    },
+    { storageData: new Map([["shengdan:/shengdan/:clientId", id]]) },
+  );
+  await ui.app.ready;
+  assert.equal(
+    config.auth.redirectUri,
+    "https://example.org/shengdan/redirect.html",
+  );
+  assert.match(ui.el("sync-state").textContent, /自动同步/);
+  await ui.app.sample("voice");
+  assert.equal(rows.length, 0);
+  ui.el("mic").click();
+  const heard = (transcript, isFinal) =>
+    recognizer.onresult({
+      results: [Object.assign([{ transcript }], { isFinal })],
+    });
+  heard("九点", false);
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(rows.length, 0);
+  heard("明天上午九点提醒我买牛奶", true);
+  recognizer.stop();
+  await waitFor(() =>
+    ui.el("status").textContent.includes("已同步到 Microsoft To Do"),
+  );
+  assert.equal(rows[0].title, "买牛奶");
+  assert.ok(rows[0].isReminderOn);
+  ui.el("mic").click();
+  heard("请提交预算", true);
+  recognizer.stop();
+  await waitFor(() => rows.length === 2);
+  assert.deepEqual(
+    rows.map((x) => x.title),
+    ["买牛奶", "提交预算"],
+  );
+  paste(ui, "请打印报名表");
+  await waitFor(() => rows.length === 3);
+  ui.el("extract").click();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(rows.length, 3);
+  assert.ok(
+    tokens.every(
+      (req) =>
+        req.account === account &&
+        req.scopes[0] === "https://graph.microsoft.com/Tasks.ReadWrite",
+    ),
+  );
+});
+
+test("a committed draft resumes after sign-in, but typing, legacy share links and examples stay previews", async () => {
+  const data = new Map(),
+    writes = [];
+  let connected = false;
+  const cloud = {
+    configured: () => true,
+    restore: async () => (connected ? "account-1" : null),
+    lists: async () => [],
+    retry: async () => [],
+    send: async (p) => {
+      writes.push(p);
+      return {
+        sync: "synced",
+        saved: { created: p.tasks.length, existing: 0 },
+      };
+    },
+  };
+  const a = studio({}, { cloud, storageData: data });
+  await a.app.ready;
+  paste(a, "请提交预算", "insertText");
+  await new Promise((r) => setTimeout(r, 350));
+  connected = true;
+  const b = studio({}, { cloud, storageData: data });
+  await b.app.ready;
+  assert.equal(writes.length, 0);
+  connected = false;
+  const c = studio({}, { cloud, storageData: data });
+  await c.app.ready;
+  paste(c, "请提交报名表");
+  await waitFor(() =>
+    c.el("status").textContent.includes("连接 Microsoft To Do 后会继续"),
+  );
+  connected = true;
+  const d = studio({}, { cloud, storageData: data });
+  await d.app.ready;
+  assert.deepEqual(
+    writes.map((p) => p.tasks[0].title),
+    ["提交报名表"],
+  );
+  const e = studio(
+    {
+      location: {
+        href: "https://example.org/shengdan/",
+        pathname: "/shengdan/",
+        hash: "#share=" + encodeURIComponent("请打印清单"),
+      },
+    },
+    { cloud, storageData: data },
+  );
+  await e.app.ready;
+  assert.equal(writes.length, 1);
+});
+
+test("a system share retrieved from the worker uses its stable capture ID and automatically syncs", async () => {
+  const id = webcrypto.randomUUID(),
+    writes = [];
+  let consumed = false;
+  const cloud = {
+    configured: () => true,
+    restore: async () => "account",
+    lists: async () => [],
+    retry: async () => [],
+    send: async (draft) => {
+      writes.push(draft);
+      return { sync: "synced", saved: { created: 1, existing: 0 } };
+    },
+  };
+  const url = "https://example.org/shengdan/";
+  const ui = studio(
+    {
+      location: { href: url, pathname: "/shengdan/", hash: "#shareId=" + id },
+      caches: {
+        open: async (key) => {
+          assert.equal(key, "shengdan:/shengdan/:shares");
+          return {
+            match: async (k) => {
+              assert.equal(k, url + ".shares/" + id);
+              return new Response("请提交报名表");
+            },
+            delete: async () => {
+              consumed = true;
+            },
+          };
+        },
+      },
+    },
+    { cloud },
+  );
+  await ui.app.ready;
+  assert.equal(writes[0].captureId, "share-" + id);
+  assert.equal(writes[0].tasks[0].title, "提交报名表");
+  assert.ok(consumed);
 });

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+    <title>返回声单</title>
+    <script src="./vendor/msal-redirect-bridge.min.js"></script>
+  </head>
+  <body>
+    <p role="status">正在返回声单…</p>
+    <script>
+      msalRedirectBridge.broadcastResponseToMainFrame().catch(() => {
+        document.querySelector("p").textContent =
+          "登录返回失败，请回到声单重新连接。";
+      });
+    </script>
+  </body>
+</html>

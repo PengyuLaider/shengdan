@@ -1,11 +1,19 @@
 const scope = self.registration.scope;
 const prefix = "shengdan:" + new URL(scope).pathname + ":";
-const cacheName = prefix + "1.0.0-v1";
+const cacheName = prefix + "1.1.0-v1";
+const shareCache = prefix + "shares";
 const shell = [
   "./",
   "./index.html",
   "./app.js",
   "./view.js",
+  "./cloud.js",
+  "./graph.js",
+  "./registration.js",
+  "./sync.js",
+  "./redirect.html",
+  "./vendor/msal-browser.min.js",
+  "./vendor/msal-redirect-bridge.min.js",
   "./recorder.js",
   "./audio-worklet.js",
   "./style.css",
@@ -31,7 +39,10 @@ self.addEventListener("activate", (event) =>
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith(prefix) && k !== cacheName)
+            .filter(
+              (k) =>
+                k.startsWith(prefix) && k !== cacheName && k !== shareCache,
+            )
             .map((k) => caches.delete(k)),
         ),
       )
@@ -51,8 +62,23 @@ self.addEventListener("fetch", (event) => {
           .map((k) => String(form.get(k) || ""))
           .filter(Boolean);
         const destination = new URL("./", scope);
-        destination.hash =
-          "share=" + encodeURIComponent(content.join("\n").slice(0, 12000));
+        const text = content.join("\n").slice(0, 12000);
+        const origin = event.request.headers.get("origin");
+        const site = event.request.headers.get("sec-fetch-site");
+        if (
+          (origin && origin !== destination.origin) ||
+          ["cross-site", "same-site"].includes(site)
+        ) {
+          destination.hash = "share=" + encodeURIComponent(text);
+        } else {
+          const id = crypto.randomUUID();
+          const cache = await caches.open(shareCache);
+          await cache.put(
+            new URL(".shares/" + id, scope).href,
+            new Response(text),
+          );
+          destination.hash = "shareId=" + id;
+        }
         return Response.redirect(destination.href, 303);
       })(),
     );

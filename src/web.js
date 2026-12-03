@@ -9,6 +9,13 @@ const assets = new Map(
     "index.html": "text/html",
     "app.js": "text/javascript",
     "view.js": "text/javascript",
+    "cloud.js": "text/javascript",
+    "graph.js": "text/javascript",
+    "sync.js": "text/javascript",
+    "registration.js": "text/javascript",
+    "redirect.html": "text/html",
+    "vendor/msal-browser.min.js": "text/javascript",
+    "vendor/msal-redirect-bridge.min.js": "text/javascript",
     "core.js": "text/javascript",
     "time.js": "text/javascript",
     "style.css": "text/css",
@@ -55,10 +62,7 @@ function send(res, value, status = 200) {
   });
   res.end(JSON.stringify(value));
 }
-export function createWebServer(
-  service,
-  { inboxToken, autoSave = false } = {},
-) {
+export function createWebServer(service, { inboxToken, autoSave = true } = {}) {
   const session = randomBytes(24).toString("base64url");
   const server = createServer(async (req, res) => {
     try {
@@ -92,7 +96,7 @@ export function createWebServer(
         }
         if (req.method === "GET") {
           if (path === "/api/status")
-            return send(res, { ...service.status(), session });
+            return send(res, { ...service.status(), autoSave, session });
           if (path === "/api/lists")
             return send(res, { lists: await service.lists() });
           if (path === "/api/inbox")
@@ -105,6 +109,16 @@ export function createWebServer(
             return send(res, await service.capture(await json(req)));
           if (path === "/api/save")
             return send(res, await service.save(await json(req)));
+          if (path === "/api/sync")
+            return send(res, await service.sync(await json(req), autoSave));
+          if (path === "/api/connect") {
+            const { clientId } = await json(req);
+            return send(res, await service.identity.beginLogin(clientId));
+          }
+          if (path === "/api/retry")
+            return send(res, {
+              results: autoSave ? await service.retry() : [],
+            });
           if (path === "/api/audio") {
             const text = await service.transcribe(
               await bytes(req, maxAudio),
@@ -149,5 +163,15 @@ export function createWebServer(
       );
     }
   });
+  if (autoSave) {
+    let timer;
+    server.once("listening", () => {
+      const retry = () => service.retry().catch(() => {});
+      retry();
+      timer = setInterval(retry, 30000);
+      timer.unref();
+    });
+    server.once("close", () => clearInterval(timer));
+  }
   return server;
 }

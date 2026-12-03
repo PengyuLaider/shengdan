@@ -7,7 +7,7 @@ export async function watchTopic(
   topic,
   service,
   {
-    save = false,
+    save = true,
     once = false,
     signal,
     env = process.env,

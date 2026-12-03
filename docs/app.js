@@ -1,12 +1,14 @@
 import { examples, extract, markdown, cleanTask } from "./core.js";
 import { drawTasks } from "./view.js";
 import { recordAudio } from "./recorder.js";
+import { cloudClient } from "./cloud.js";
 const key = "shengdan.studio.1";
 
-export function mount(doc, win) {
+export function mount(doc, win, options = {}) {
   const el = (id) => doc.getElementById(id);
   const local =
     doc.querySelector('meta[name="shengdan-mode"]').content === "local";
+  const cloud = local ? null : options.cloud || cloudClient(win);
   let kind = "notification",
     captureId = win.crypto.randomUUID(),
     sourceName = "声单",
@@ -21,9 +23,16 @@ export function mount(doc, win) {
     session = "",
     connected = false,
     listen = null,
-    saving = false,
     pending = false,
     saved = false;
+  let account = null,
+    autoSave = true,
+    configured = false,
+    sampleOnly = false,
+    intended = false,
+    intendedFor = null,
+    fixedPayload = null;
+  const sending = new Map();
   let baseText = "",
     localAudio = false;
   const chosen = () => tasks.filter((_, i) => selected[i]);
@@ -66,6 +75,10 @@ export function mount(doc, win) {
           selected,
           warnings,
           saved,
+          sampleOnly,
+          intended,
+          intendedFor,
+          fixedPayload,
         }),
       );
     } catch {
@@ -79,13 +92,18 @@ export function mount(doc, win) {
       "已选 " + chosen().length + " / " + tasks.length + " 项";
     for (const id of ["copy", "download"])
       el(id).disabled = !chosen().length || pending;
+    const saving = sending.has(captureId);
     el("save").disabled =
       !connected || saved || saving || !chosen().length || pending;
+    el("save").hidden =
+      !saved && !saving && autoSave && !sampleOnly && !intended;
     el("save").textContent = saved
       ? "已写入"
       : saving
         ? "写入中…"
-        : "写入 To Do";
+        : intended
+          ? "重试同步"
+          : "写入所选";
     el("count").textContent = el("source").value.length + " / 12000";
     for (const k of ["voice", "notification"])
       el(k).setAttribute("aria-pressed", String(k === kind));
@@ -93,7 +111,7 @@ export function mount(doc, win) {
   function draw() {
     drawTasks(
       doc,
-      { tasks, selected },
+      { tasks, selected, locked: saved || Boolean(fixedPayload) },
       {
         select: (i, v) => {
           selected[i] = v;
@@ -121,9 +139,13 @@ export function mount(doc, win) {
     sourceName = "声单";
     sourceUrl = "";
     saved = false;
+    sampleOnly = false;
+    intended = false;
+    intendedFor = null;
+    fixedPayload = null;
     sourceTime = new Date().toISOString();
   }
-  async function run(version = ++serial) {
+  async function run(version = ++serial, submit = false) {
     clearTimeout(timer);
     timer = undefined;
     if (!el("source").value.trim()) {
@@ -160,6 +182,7 @@ export function mount(doc, win) {
       draw();
       remember();
       note();
+      if (submit && !sampleOnly && !saved && tasks.length) await syncCurrent();
     } catch (error) {
       if (version !== serial) return;
       tasks = [];
@@ -170,13 +193,18 @@ export function mount(doc, win) {
       note(error.message, true);
     }
   }
-  function changed() {
+  let pasting = false;
+  function changed(event) {
     resetIdentity();
     const version = ++serial;
     clearTimeout(timer);
     pending = true;
     controls();
-    timer = setTimeout(() => run(version), 300);
+    const pasted =
+      event?.inputType === "insertFromPaste" ||
+      (pasting && event?.type === "input");
+    pasting = false;
+    timer = setTimeout(() => run(version, pasted), 300);
   }
   function sample(name) {
     kind = name === "voice" ? "voice" : "notification";
@@ -184,8 +212,16 @@ export function mount(doc, win) {
     el("stamp").value = "";
     el("unknown").checked = false;
     resetIdentity();
+    sampleOnly = true;
     return run();
   }
+  el("source").addEventListener("paste", () => {
+    pasting = true;
+    setTimeout(() => {
+      pasting = false;
+    }, 0);
+    if (sampleOnly || saved || fixedPayload) el("source").select();
+  });
   el("source").addEventListener("input", changed);
   for (const id of ["stamp", "zone", "unknown"])
     el(id).addEventListener("change", changed);
@@ -198,17 +234,20 @@ export function mount(doc, win) {
     });
   for (const button of doc.querySelectorAll("[data-example]"))
     button.addEventListener("click", () => sample(button.dataset.example));
-  el("extract").addEventListener("click", () => run());
+  el("extract").addEventListener("click", () => run(++serial, true));
   el("source").addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
-      run();
+      run(++serial, true);
     }
   });
   el("clear").addEventListener("click", () => {
     if (listen) {
-      listen.abort();
+      const active = listen;
       listen = null;
+      active.abort();
+      el("mic").setAttribute("aria-pressed", "false");
+      el("mic").querySelector("span").textContent = "语音输入";
     }
     ++serial;
     clearTimeout(timer);
@@ -241,9 +280,13 @@ export function mount(doc, win) {
     ) {
       const button = el("mic"),
         label = button.querySelector("span");
-      const base = Object.values(examples).includes(el("source").value.trim())
-        ? ""
-        : el("source").value.trim();
+      const base =
+        sampleOnly ||
+        intended ||
+        saved ||
+        Object.values(examples).includes(el("source").value.trim())
+          ? ""
+          : el("source").value.trim();
       let recorder,
         stopping = false,
         cancelled = false;
@@ -277,8 +320,8 @@ export function mount(doc, win) {
                 .filter(Boolean)
                 .join("。");
               resetIdentity();
-              await run();
-              el("speech-status").textContent = "录音已整理。";
+              await run(++serial, true);
+              el("speech-status").textContent = "录音已结束。";
             }
           } catch (error) {
             if (!cancelled) el("speech-status").textContent = error.message;
@@ -319,7 +362,15 @@ export function mount(doc, win) {
     rec.continuous = true;
     rec.interimResults = true;
     baseText = el("source").value.trim();
-    if (Object.values(examples).includes(baseText)) baseText = "";
+    if (
+      sampleOnly ||
+      intended ||
+      saved ||
+      Object.values(examples).includes(baseText)
+    )
+      baseText = "";
+    let finalWords = "",
+      voiceFailed = false;
     kind = "voice";
     controls();
     rec.onstart = () => {
@@ -329,6 +380,10 @@ export function mount(doc, win) {
     };
     rec.onresult = (e) => {
       if (listen !== rec) return;
+      finalWords = Array.from(e.results)
+        .filter((r) => r.isFinal)
+        .map((r) => r[0].transcript.trim())
+        .join("");
       const words = Array.from(e.results, (r) => r[0].transcript.trim())
         .filter(Boolean)
         .join("");
@@ -339,15 +394,25 @@ export function mount(doc, win) {
       changed();
     };
     rec.onerror = (e) => {
+      voiceFailed = true;
       el("speech-status").textContent =
         "听写未完成（" + e.error + "）。可使用系统听写或导入录音。";
     };
     rec.onend = () => {
-      if (listen === rec) listen = null;
+      if (listen !== rec) return;
+      listen = null;
       el("mic").setAttribute("aria-pressed", "false");
       el("mic").querySelector("span").textContent = "语音输入";
       if (el("speech-status").textContent === "正在听写…")
         el("speech-status").textContent = "听写已结束。";
+      if (finalWords && !voiceFailed) {
+        el("source").value = [baseText, finalWords]
+          .filter(Boolean)
+          .join("。")
+          .slice(0, 12000);
+        resetIdentity();
+        run(++serial, true);
+      }
     };
     try {
       rec.start();
@@ -376,7 +441,7 @@ export function mount(doc, win) {
       kind = "voice";
       el("source").value = data.text;
       resetIdentity();
-      await run();
+      await run(++serial, true);
     } catch (error) {
       note(error.message, true);
     } finally {
@@ -403,37 +468,79 @@ export function mount(doc, win) {
     a.click();
     setTimeout(() => win.URL.revokeObjectURL(url), 1000);
   });
-  el("save").addEventListener("click", async () => {
-    if (el("save").disabled) return;
-    saving = true;
-    controls();
-    const originalId = captureId;
-    try {
-      const result = await post("save", {
-        captureId,
-        tasks: chosen(),
-        timeZone: activeZone,
-        sourceName,
-        ...(sourceUrl && { sourceUrl }),
-        listId: el("list").value || undefined,
-      });
-      if (captureId === originalId) {
-        saved = true;
-        remember();
-        note(
-          "已写入 · 新建 " +
-            result.created +
-            " 项，已存在 " +
-            result.existing +
-            " 项。",
-        );
-      }
-    } catch (error) {
-      note(error.message, true);
-    } finally {
-      saving = false;
-      controls();
+  function showReceipt(result) {
+    saved = result.sync === "synced";
+    if (saved) {
+      intended = false;
+      note(
+        "已同步到 Microsoft To Do · 新建 " +
+          result.saved.created +
+          " 项，已存在 " +
+          result.saved.existing +
+          " 项。",
+      );
+    } else if (result.sync === "queued") {
+      note("等待同步，连接恢复后会重试。" + (result.message || ""));
+    } else if (result.sync === "needs_login") {
+      note("这次录入已保留，连接 Microsoft To Do 后会继续。");
+    } else if (result.sync === "attention") {
+      note(result.message || "写入失败，请检查目标清单。", true);
     }
+    draw();
+    remember();
+  }
+  async function syncCurrent(manual = false) {
+    if (
+      saved ||
+      pending ||
+      !chosen().length ||
+      (!manual && (!autoSave || sampleOnly))
+    )
+      return;
+    if (sending.has(captureId)) return sending.get(captureId);
+    if (intendedFor && account && intendedFor !== account) {
+      note("这条录入属于另一个微软账户。请切回原账户继续同步。", true);
+      return;
+    }
+    intended = true;
+    if (!connected) {
+      showReceipt({ sync: "needs_login" });
+      return;
+    }
+    intendedFor = account;
+    fixedPayload ??= {
+      captureId,
+      tasks: chosen(),
+      timeZone: activeZone,
+      sourceName,
+      ...(sourceUrl && { sourceUrl }),
+      ...(el("list").value && { listId: el("list").value }),
+    };
+    remember();
+    const id = captureId,
+      owner = account,
+      payload = fixedPayload;
+    const write = (async () => {
+      try {
+        const result = local
+          ? manual && !autoSave
+            ? { sync: "synced", saved: await post("save", payload) }
+            : await post("sync", payload)
+          : await cloud.send(payload);
+        if (captureId === id && account === owner) showReceipt(result);
+      } catch (error) {
+        if (captureId === id) note("尚未同步。" + error.message, true);
+      } finally {
+        sending.delete(id);
+        controls();
+      }
+    })();
+    sending.set(id, write);
+    controls();
+    return write;
+  }
+  el("save").addEventListener("click", () => {
+    if (!el("save").disabled) syncCurrent(true);
   });
   async function refresh() {
     try {
@@ -454,6 +561,7 @@ export function mount(doc, win) {
           ++serial;
           clearTimeout(timer);
           pending = false;
+          resetIdentity();
           kind = "notification";
           el("source").value = "";
           captureId = draft.captureId;
@@ -465,6 +573,16 @@ export function mount(doc, win) {
           selected = tasks.map(() => true);
           warnings = draft.warnings;
           saved = false;
+          intended = true;
+          if (draft.listId)
+            fixedPayload = {
+              captureId,
+              tasks,
+              timeZone: activeZone,
+              sourceName,
+              sourceUrl: draft.sourceUrl,
+              listId: draft.listId,
+            };
           draw();
           remember();
           note("已载入通知草稿。");
@@ -479,6 +597,121 @@ export function mount(doc, win) {
   el("inbox").addEventListener("toggle", () => {
     if (el("inbox").open) refresh();
   });
+  const listKey = () => "shengdan.list:" + account;
+  el("list").addEventListener("change", () => {
+    if (account)
+      try {
+        win.localStorage.setItem(listKey(), el("list").value || "");
+      } catch {}
+  });
+  async function connection() {
+    el("local-actions").hidden = !connected;
+    el("connect").textContent = connected ? "重新授权" : "连接 Microsoft To Do";
+    el("disconnect").hidden = !connected || local;
+    el("client-id").required = !configured;
+    el("client-id").placeholder = configured
+      ? "留空沿用当前应用"
+      : "输入 Entra 应用的公开 ID";
+    el("sync-state").textContent = connected
+      ? autoSave
+        ? "Microsoft To Do 已连接 · 录入后自动同步"
+        : "Microsoft To Do 已连接 · 本次只预览"
+      : "连接后，录音和通知将自动写入 Microsoft To Do。";
+    el("submit-label").textContent =
+      connected && autoSave ? "录入并同步" : "整理待办";
+    controls();
+    if (!connected) return;
+    try {
+      const lists = local ? (await api("lists")).lists : await cloud.lists();
+      const select = el("list");
+      for (const opt of [...select.querySelectorAll("option")].slice(1))
+        opt.remove();
+      let preferred;
+      try {
+        preferred = win.localStorage.getItem(listKey());
+      } catch {}
+      for (const list of lists.filter((l) => !l.default)) {
+        const opt = doc.createElement("option");
+        opt.value = list.id;
+        opt.textContent = list.name;
+        select.append(opt);
+        if (list.id === preferred) opt.selected = true;
+      }
+    } catch (error) {
+      note(error.message, true);
+    }
+  }
+  async function retryQueued() {
+    if (!connected || !autoSave) return;
+    try {
+      const results = local
+        ? (await post("retry", {})).results
+        : await cloud.retry();
+      const result = results.find((r) => r.captureId === captureId);
+      if (result && intended && intendedFor === account) showReceipt(result);
+    } catch (error) {
+      if (intended) note(error.message, true);
+    }
+  }
+  el("connect").addEventListener("click", () => {
+    el("sign-in").hidden = !el("sign-in").hidden;
+    if (!el("sign-in").hidden && !configured) el("client-id").focus();
+  });
+  el("sign-in").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = el("sign-in").querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    const id = el("client-id").value.trim() || undefined;
+    try {
+      remember();
+      if (!local) {
+        await cloud.connect(id);
+        return;
+      }
+      const info = await post("connect", { clientId: id });
+      const box = el("device-code"),
+        link = doc.createElement("a");
+      link.href = info.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = info.url;
+      box.replaceChildren("在微软验证页输入代码 " + info.code + "　", link);
+      box.hidden = false;
+      while (Date.now() < info.expiresAt) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const s = await api("status");
+        if (s.loginError) throw new Error(s.loginError);
+        if (s.connected && !s.loginPending) {
+          account = s.account;
+          connected = true;
+          configured = true;
+          box.hidden = true;
+          el("sign-in").hidden = true;
+          await connection();
+          if (intended) await syncCurrent();
+          await retryQueued();
+          return;
+        }
+      }
+      throw new Error("验证码已过期，请重新授权。");
+    } catch (error) {
+      note(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  el("disconnect").addEventListener("click", async () => {
+    try {
+      await cloud.disconnect();
+      connected = false;
+      account = null;
+      await connection();
+      note("此设备已断开 Microsoft To Do。");
+    } catch (error) {
+      note(error.message, true);
+    }
+  });
   async function start() {
     el("zone").value = activeZone;
     if (local) {
@@ -486,35 +719,57 @@ export function mount(doc, win) {
         const s = await api("status");
         session = s.session;
         connected = s.connected;
+        configured = s.configured;
+        account = s.account;
+        autoSave = s.autoSave !== false;
         localAudio = s.audio;
         el("inbox").hidden = false;
         el("audio-open").hidden = !s.audio;
-        el("local-actions").hidden = !connected;
-        el("connect").hidden = connected;
-        if (connected) {
-          try {
-            const { lists } = await api("lists");
-            for (const list of lists.filter((l) => !l.default)) {
-              const opt = doc.createElement("option");
-              opt.value = list.id;
-              opt.textContent = list.name;
-              el("list").append(opt);
-            }
-          } catch (error) {
-            note(error.message, true);
-          }
-        }
       } catch {
         note("本地服务未连接，仍可整理和导出。", true);
       }
+    } else {
+      try {
+        configured = cloud.configured();
+        account = await cloud.restore();
+        connected = Boolean(account);
+      } catch (error) {
+        note("微软登录未就绪。" + error.message, true);
+      }
     }
-    const share = new URLSearchParams(win.location.hash.slice(1)).get("share");
+    await connection();
+    if (win.addEventListener) win.addEventListener("online", retryQueued);
+    if (win.setInterval && !local) {
+      const timerId = win.setInterval(retryQueued, 30000);
+      win.addEventListener("pagehide", () => win.clearInterval(timerId), {
+        once: true,
+      });
+    }
+    const params = new URLSearchParams(win.location.hash.slice(1));
+    let share = params.get("share"),
+      shareId = params.get("shareId"),
+      shareCache,
+      shareKey;
+    if (shareId && /^[0-9a-f-]{36}$/i.test(shareId) && win.caches) {
+      const root = new URL("./", win.location.href);
+      shareCache = await win.caches.open(
+        "shengdan:" + root.pathname + ":shares",
+      );
+      shareKey = new URL(".shares/" + shareId, root).href;
+      const message = await shareCache.match(shareKey);
+      if (message) {
+        share = await message.text();
+        captureId = "share-" + shareId;
+      } else shareId = null;
+    } else shareId = null;
     if (share) {
-      win.history.replaceState(null, "", win.location.pathname);
       kind = "notification";
       el("source").value = share.slice(0, 12000);
       el("unknown").checked = true;
-      return run();
+      await run(++serial, Boolean(shareId));
+      if (shareId) await shareCache.delete(shareKey);
+      win.history.replaceState(null, "", win.location.pathname);
+      return;
     }
     let restored = null;
     try {
@@ -536,11 +791,26 @@ export function mount(doc, win) {
         activeZone = restored.activeZone || el("zone").value;
         sourceTime = restored.sourceTime || sourceTime;
         saved = Boolean(restored.saved);
+        intended = Boolean(restored.intended);
+        intendedFor = restored.intendedFor || null;
+        fixedPayload = restored.fixedPayload || null;
+        sampleOnly =
+          Boolean(restored.sampleOnly) ||
+          (Object.values(examples).includes(restored.text) &&
+            restored.sampleOnly === undefined);
         draw();
+        if (intended && connected && autoSave && !saved && !sampleOnly)
+          await syncCurrent();
+        else if (saved && intendedFor === account)
+          note("已同步到 Microsoft To Do。");
+        await retryQueued();
         return;
       } catch {}
     }
-    await sample("notification");
+    if (connected) {
+      draw();
+      await retryQueued();
+    } else await sample("notification");
   }
   const ready = start();
   return { ready, run, sample };

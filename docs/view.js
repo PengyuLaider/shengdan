@@ -55,6 +55,10 @@ export function drawTasks(doc, model, events) {
       card.append(list);
     }
     if (task.notes) card.append(element(doc, "p", task.notes, "task-notes"));
+    if (model.locked) {
+      area.append(card);
+      return;
+    }
     const edit = element(doc, "details", undefined, "task-edit"),
       box = element(doc, "div", undefined, "edit-fields");
     const title = field(doc, box, "任务标题", task.title);

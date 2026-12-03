@@ -12,6 +12,7 @@ import {
 } from "./schema.js";
 import { auth } from "./auth.js";
 import { Graph, saveTasks } from "./graph.js";
+import { createDelivery } from "../docs/sync.js";
 import { Store, hash, problem } from "./store.js";
 
 const modelReply = z.object({
@@ -77,15 +78,18 @@ export async function transcribe(
     throw problem("音频中没有识别到文字。", 422);
   return data.text.trim();
 }
-export async function readAudioFile(path, env) {
+export async function loadAudioFile(path) {
   const info = await stat(path);
   if (!info.isFile() || info.size > maxAudio)
     throw problem("请选择 24 MiB 以内的音频文件。");
-  return transcribe(
-    await readFile(path),
-    extname(path).slice(1).toLowerCase(),
-    env,
-  );
+  return {
+    bytes: await readFile(path),
+    format: extname(path).slice(1).toLowerCase(),
+  };
+}
+export async function readAudioFile(path, env) {
+  const { bytes, format } = await loadAudioFile(path);
+  return transcribe(bytes, format, env);
 }
 
 export function makeService({
@@ -95,7 +99,17 @@ export function makeService({
   request = fetch,
 } = {}) {
   const identity = auth(store, env);
-  graph ??= new Graph(identity.token);
+  const currentGraph = graph || new Graph(identity.token);
+  const delivery = createDelivery(store, (owner, payload) => {
+    const scopedGraph =
+      graph ||
+      new Graph(() => {
+        if (owner !== identity.owner())
+          throw problem("账户已更换，等待原账户重新登录。", 401);
+        return identity.token();
+      });
+    return saveTasks(scopedGraph, store, payload);
+  });
   async function capture(raw) {
     const input = captureSchema.parse(raw);
     const ctx = captureContext(input);
@@ -153,16 +167,36 @@ export function makeService({
     }
   }
   async function save(input) {
-    return saveTasks(graph, store, saveSchema.parse(input));
+    return saveTasks(currentGraph, store, saveSchema.parse(input));
   }
-  async function incoming(raw, autoSave = false) {
+  function syncOwner() {
+    const owner = identity.owner();
+    if (owner) store.bindOwner(owner);
+    return owner;
+  }
+  async function dispatch(draft, autoSave) {
+    const owner = syncOwner();
+    if (!owner && autoSave && draft.tasks.length) {
+      delivery.hold("first-login", draft);
+    }
+    return delivery.send(owner, draft, autoSave);
+  }
+  async function ingest(raw, autoSave, external) {
     const input = incomingSchema.parse(raw);
-    const id = hash(JSON.stringify([input.sourceName, input.captureId]));
+    const id = hash(
+      JSON.stringify(
+        external
+          ? [input.sourceName, input.captureId]
+          : ["studio", input.sourceName, input.captureId],
+      ),
+    );
     const digest = hash(
       JSON.stringify([
         input.text,
         input.kind,
-        input.capturedAt ?? null,
+        input.capturedAt === undefined && !external
+          ? "capture-time"
+          : (input.capturedAt ?? null),
         input.timeZone ?? "",
         input.sourceUrl ?? "",
         input.listId ?? "",
@@ -173,37 +207,72 @@ export function makeService({
       const extracted = await capture({
         ...input,
         capturedAt:
-          input.capturedAt ??
-          (input.kind === "notification" ? null : new Date().toISOString()),
+          input.capturedAt === undefined &&
+          external &&
+          input.kind === "notification"
+            ? null
+            : input.capturedAt,
       });
       draft = store.keepDraft(id, digest, {
         ...extracted,
-        captureId: "inbox-" + id,
+        captureId: external ? "inbox-" + id : input.captureId,
         sourceName: input.sourceName,
         ...(input.sourceUrl && { sourceUrl: input.sourceUrl }),
         ...(input.listId && { listId: input.listId }),
       });
     }
-    const saved =
-      autoSave && !draft.warnings.length && draft.tasks.length
-        ? await save(draft)
-        : null;
-    return { draft, saved };
+    return { draft, ...(await dispatch(draft, autoSave)) };
   }
   return {
     capture,
     save,
-    incoming,
+    incoming: (raw, autoSave = true) => ingest(raw, autoSave, true),
+    submit: (raw, autoSave = true) =>
+      ingest({ kind: "voice", sourceName: "声单", ...raw }, autoSave, false),
+    async submitAudio(bytes, format, raw, autoSave = true) {
+      const source = incomingSchema
+        .omit({ text: true })
+        .parse({ kind: "voice", sourceName: "声单", ...raw });
+      const key =
+        "audio:" + hash(JSON.stringify([source.sourceName, source.captureId]));
+      const fingerprint = hash(bytes);
+      let cached = store.get(key);
+      if (!cached) {
+        const transcript = await transcribe(bytes, format, env, request);
+        cached = store.rememberFirst(
+          key,
+          JSON.stringify({ fingerprint, format, transcript }),
+        );
+      }
+      const first = JSON.parse(cached);
+      if (first.fingerprint !== fingerprint || first.format !== format)
+        throw problem("这个录音编号已经用于另一段音频。", 409);
+      return {
+        transcript: first.transcript,
+        ...(await ingest(
+          { ...source, text: first.transcript },
+          autoSave,
+          false,
+        )),
+      };
+    },
+    sync: (input, autoSave = true) =>
+      dispatch(saveSchema.parse(input), autoSave),
+    retry: () => delivery.retry(syncOwner()),
     identity,
     store,
     status: () => ({
       connected: identity.ready(),
+      account: identity.owner(),
+      configured: identity.configured(),
+      loginError: identity.loginError(),
+      loginPending: identity.loginPending(),
       engine: env.SHENGDAN_OLLAMA_MODEL ? "ollama" : "local",
       audio:
         Boolean(env.SHENGDAN_TRANSCRIBE_URL) || process.platform === "win32",
     }),
     lists: async () =>
-      (await graph.lists()).map((x) => ({
+      (await currentGraph.lists()).map((x) => ({
         id: x.id,
         name: x.displayName,
         default: x.wellknownListName === "defaultList",

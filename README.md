@@ -6,9 +6,9 @@
 
 [![Windows and Linux checks](https://github.com/PengyuLaider/shengdan/actions/workflows/check.yml/badge.svg)](https://github.com/PengyuLaider/shengdan/actions/workflows/check.yml)　Node.js 22.13+　·　MIT
 
-把班群通知、工作交办或随口说的想法，整理成可以直接勾选的短清单。声单保留负责人、交付物、截止时间和明确要求的提醒。同一交付物所需的材料放在步骤里，收到「已收悉」这样的回执会返回零条待办。
+说完一条想法，打开 Microsoft To Do 就能看到对应的待办。首次连接微软账户后，声单会把口述、粘贴的通知和接入的消息源自动写入默认「任务」清单，也可以指定其他清单。交付材料进入可勾选的步骤，明确要求的截止和提醒分别写入。收到「已收悉」这样的回执会产生零条待办。
 
-*Shengdan turns Mandarin voice notes and notifications into editable checklists. Try the browser workspace, export Markdown, or connect the local MCP server to Microsoft To Do.*
+*Connect Microsoft To Do once. Finished Mandarin voice notes and incoming notifications automatically become tasks with reminders, deadlines and checklist steps. Available on the web, through MCP, and from the CLI.*
 
 | 原文 | 提取结果 |
 | --- | --- |
@@ -19,7 +19,7 @@
 
 ## 开始使用
 
-**在线试用**　打开工作台，选「通知」或「语音想法」，贴入文字或点「语音输入」。停顿后清单会自动更新。展开「编辑」可调整标题、步骤、时间和备注，勾选需要的项目再复制或下载 Markdown。在线版的文字提取在浏览器内完成，草稿保存在本设备，点「清空」即可清除。浏览器听写是否可用、是否把声音发送给语音服务，由浏览器与系统决定。[在线工作台](https://pengyulaider.github.io/shengdan/) · [浏览器语音接口](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
+**在线使用**　点「连接 Microsoft To Do」并完成下方的首次授权。之后粘贴一条通知、结束一段听写，或通过已安装的工作台分享一条消息，声单就会创建任务。手动键入或使用系统输入法听写时，按 Ctrl+Enter（Mac 用 ⌘+Enter）结束本次录入。页面显示「已同步到 Microsoft To Do」后，可到同一账户的目标清单查看。样例只供预览。浏览器听写由系统或浏览器提供。[在线工作台](https://pengyulaider.github.io/shengdan/) · [浏览器语音接口](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition)
 
 **本地应用**　安装 Node.js 22.13 或更高版本，在终端执行下面的命令，再自行打开终端输出的地址。默认地址为 `http://127.0.0.1:4317/`。
 
@@ -30,7 +30,7 @@ npm ci
 npm start
 ```
 
-也可以下载 Release 中的 `shengdan-mcp-1.0.0.tgz` 后执行 `npm install -g ./shengdan-mcp-1.0.0.tgz`，之后用 `shengdan serve` 启动。以下命令按已安装发行包书写。使用源码时，把 `shengdan` 换成 `node bin/shengdan.js` 即可。
+也可以下载 Release 中的 `shengdan-mcp-1.1.0.tgz` 后执行 `npm install -g ./shengdan-mcp-1.1.0.tgz`，之后用 `shengdan serve` 启动。以下命令按已安装发行包书写。使用源码时，把 `shengdan` 换成 `node bin/shengdan.js` 即可。
 
 ### 语音入口
 
@@ -54,18 +54,19 @@ shengdan audio idea.wav --zone Asia/Shanghai --json
 
 ## 连接 Microsoft To Do
 
-1. 在 Microsoft Entra 管理中心注册应用。按目标人群选择账户类型。若要兼容组织与个人用户，选择支持任意组织目录及个人 Microsoft 账户的类型。
-2. 在「身份验证」中启用公共客户端流，在「API 权限」中添加 Microsoft Graph 的**委派权限** `Tasks.ReadWrite`。复制「应用程序（客户端）ID」。[注册应用](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) · [创建任务及权限表](https://learn.microsoft.com/en-us/graph/api/todotasklist-post-tasks?view=graph-rest-1.0)
-3. 在同一个 PowerShell 会话中设置客户端 ID，运行登录命令。终端会显示微软的验证地址与设备代码，由你打开并完成授权。
+**首次配置应用**　发布者或有 Entra 应用注册权限的人配置一次，使用者可以共用其公开的应用程序（客户端）ID。当前发行版支持在连接面板输入自己的应用 ID，该设备会记住。自托管发布者可在 `docs/registration.js` 设置自己的公开应用 ID，使用者随后可直接登录。
+
+1. 在 Microsoft Entra 管理中心打开「应用注册 → 新注册」。使用本项目的公共网页时，选择支持任意组织目录及个人 Microsoft 账户的类型。在「API 权限」中添加 Microsoft Graph 的**委派权限** `Tasks.ReadWrite`。[注册应用](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) · [创建 To Do 任务及权限](https://learn.microsoft.com/en-us/graph/api/todotasklist-post-tasks?view=graph-rest-1.0)
+2. **网页版**在「身份验证 → 添加平台 → 单页应用程序（SPA）」登记完整回调地址 `https://pengyulaider.github.io/shengdan/redirect.html`。自托管时改为自己站点下的 `redirect.html`。打开声单，点「连接 Microsoft To Do」，输入公开客户端 ID 并用自己的微软账号授权。网页版使用微软 MSAL 和 PKCE，在浏览器内直接访问 Graph。[微软 SPA 授权流程](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+3. **本地工作台、命令行及 MCP** 使用设备代码登录。在同一应用的身份验证设置中启用「允许公共客户端流」。在本地工作台点「连接 Microsoft To Do」，按页面显示的地址和设备代码授权。也可以在终端执行以下命令，授权保存在本机。
 
 ```powershell
-$env:SHENGDAN_CLIENT_ID = "你的应用程序客户端 ID"
-shengdan login
+shengdan login --client-id "你的应用程序客户端 ID"
 shengdan lists
 shengdan serve
 ```
 
-本地工作台会显示清单选择器和「写入 To Do」。也可从终端使用 `shengdan capture "明天提交预算" --id budget-message-001 --save`。同一次录入重试时沿用原编号和原始时间。推荐用 `--at` 显式传入来源时间。单租户应用可设置 `SHENGDAN_TENANT`。如已有自己的委派令牌提供方，也可通过当前进程的 `SHENGDAN_ACCESS_TOKEN` 接入。
+登录后，直接运行 `shengdan capture "明天上午九点提醒我交预算"` 或 `shengdan audio idea.wav` 即可自动写入。用 `--preview` 可以只整理文字。消息系统重投时请重复提供其稳定事件编号 `--id` 和相同的来源时间 `--at`。本地应用支持单租户参数 `SHENGDAN_TENANT` 和环境变量 `SHENGDAN_CLIENT_ID`。已有委派令牌提供方也可使用进程变量 `SHENGDAN_ACCESS_TOKEN`。网页版和本地版分别授权，各自保存自己的登录状态。
 
 声单在用户目录下的 `.shengdan` 保存微软登录缓存、已接收的通知草稿和写入记录，`SHENGDAN_HOME` 可指定其他目录。「清空」只清除当前浏览器草稿，`shengdan logout` 清除该应用与租户的本地登录。Graph 的任务创建端点适用于全球云，微软的接口表将世纪互联运营的中国云列为不支持。[设备代码授权](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code) · [Graph 任务接口](https://learn.microsoft.com/en-us/graph/api/todotasklist-post-tasks?view=graph-rest-1.0)
 
@@ -82,8 +83,7 @@ shengdan serve
   "mcpServers": {
     "shengdan": {
       "command": "node",
-      "args": ["D:/tools/shengdan/bin/shengdan.js", "mcp"],
-      "env": {"SHENGDAN_CLIENT_ID": "你的应用程序客户端 ID"}
+      "args": ["D:/tools/shengdan/bin/shengdan.js", "mcp"]
     }
   }
 }
@@ -91,6 +91,7 @@ shengdan serve
 
 | 工具 | 作用 |
 | --- | --- |
+| **`capture_to_todo`** | 常用入口。传入稳定的 `captureId` 和 `text`，或音频 `audioBase64`、`format`。一次调用完成提取、选取清单及写入。成功后返回 `sync: "synced"` 和微软任务 ID。 |
 | `extract_tasks` | 从 `text`、`kind`、`capturedAt` 和 `timeZone` 生成草稿、待核对提示和 `captureId`。 |
 | `transcribe_capture` | 接收用户提供的 Base64 音频和 `format`，返回转写原文和待办。MCP 单次上限 4 MiB，文件入口上限 24 MiB。 |
 | `list_task_lists` | 返回当前微软账户的清单名称、ID 及默认清单。 |
@@ -100,13 +101,13 @@ shengdan serve
 
 ## 自动接收通知
 
-**直接监听 ntfy**　用你的真实主题地址启动监听。默认将新消息提取到本地收件箱，本地工作台可打开「自动收到的通知」查看。加 `--save` 后，无待核对提示的行动自动写入 To Do。程序保留最近处理的消息位置，断线后从该位置恢复。私有主题可以通过 `SHENGDAN_NTFY_TOKEN` 提供令牌。[ntfy 订阅 API](https://docs.ntfy.sh/subscribe/api/)
+**直接监听 ntfy**　授权后，用真实主题地址启动监听。每条新消息中的行动会自动进入 To Do。程序保留处理位置，断线后从该位置恢复。私有主题可以通过 `SHENGDAN_NTFY_TOKEN` 提供令牌。[ntfy 订阅 API](https://docs.ntfy.sh/subscribe/api/)
 
 ```sh
-shengdan watch https://ntfy.example.org/my-topic --save
+shengdan watch https://ntfy.example.org/my-topic
 ```
 
-**从已有通知源推送**　在本机设定一个随机的 `SHENGDAN_INBOX_TOKEN`，再运行 `shengdan serve --save`。将通知源的事件 ID、原文和发送时刻推送到回环地址。以下 PowerShell 示例在同一用户会话中发送一条样例通知。只预览时去掉服务启动命令的 `--save`。通知入口仅监听本机，系统通知或聊天应用需要通过来源应用、分享功能或已有自动化提供正文。
+**从已有通知源推送**　在本机设定一个随机的 `SHENGDAN_INBOX_TOKEN`，运行 `shengdan serve`。将事件 ID、原文和发送时刻推送到回环地址，服务就会写入已连接的 To Do。预览模式可用 `shengdan serve --preview`。系统通知或聊天应用可以通过来源应用、分享功能或已有自动化提供正文。
 
 ```powershell
 $headers = @{ Authorization = "Bearer $env:SHENGDAN_INBOX_TOKEN" }
@@ -122,7 +123,9 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:4317/api/inbox" `
   -Headers $headers -ContentType "application/json; charset=utf-8" -Body ($event | ConvertTo-Json)
 ```
 
-**重复投递与断线**　同一来源事件及其各条行动都有写入记录。任务已建立、步骤写到一半时，重试会从未完成处继续。如果微软响应中断，声单会先按来源标识或已有步骤核对。确认为缺失且需要再次写入时，可在 `save_tasks` 中显式传 `retryMissing: true`。若源系统更改了通知内容，请提供新的修订编号。
+**重复投递与断线**　已登录时，待同步任务按微软账户保存在当前设备。网页打开、本地服务或监听器运行期间会自动重试，重启后可继续处理。返回 `queued` 表示正在等待同步，只有 `synced` 代表微软已确认。任务已建立而步骤未写完时，重试会补全步骤。微软响应中断时先按来源标识或已有步骤核对。确认为缺失且需要再次写入时，可在 `save_tasks` 中显式传 `retryMissing: true`。修订过正文的通知需提供新事件编号。
+
+**日期需要核对时**　已识别的行动仍进入 To Do。原文中的模糊日期保留在任务备注，可在 To Do 中补上时间。纯回执会返回 `empty`。首次授权前，网页会保留本页提交的录入。本地命令行、MCP 和外部通知会返回 `needs_login` 并将录入排队。首次连接后会自动发送，已使用过的本地账户登出后收到的记录会等待原账户。
 
 ## 开发与验证
 
